@@ -131,37 +131,65 @@ def plan(n):
     return [c["ns"] for c in json.loads(out.stdout.splitlines()[0])["include"]]
 
 
+# A chunk normally takes 5-35 minutes. One that runs past CHUNK_MIN is stopped and left
+# for the next run: on 6-7 Dec 2026 a single chunk took 2 h 9 min and carried the run
+# past Render's 12-hour limit (the run was killed: "Timed out").
+CHUNK_MIN = float(os.environ.get("CHUNK_MIN", "40"))
+
+
 def chunk(ns, i):
-    """One chunk in its own folder (run_chunk.sh works in ./work, ./outs, ./chunk.db)."""
+    """One chunk in its own folder (run_chunk.sh works in ./work, ./outs, ./chunk.db).
+    Returns (ns, tail of its output, True if it was stopped for taking too long)."""
     d = Path(f"/tmp/chunk{i}")
     shutil.rmtree(d, ignore_errors=True)
     d.mkdir(parents=True)
     for x in ("scripts", "extract", "data"):
         (d / x).symlink_to(ROOT / x)
     env = {**os.environ, "GITHUB_WORKSPACE": str(ROOT)}
-    r = run(["bash", "scripts/run_chunk.sh", ns], cwd=d, env=env, capture_output=True, text=True)
+    # its own process group, so OCR started by the script stops with it
+    p = subprocess.Popen(["bash", "scripts/run_chunk.sh", ns], cwd=d, env=env, stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT, text=True, start_new_session=True)
+    start = time.time()
+    try:
+        out, _ = p.communicate(timeout=CHUNK_MIN * 60)
+        stopped = False
+    except subprocess.TimeoutExpired:
+        os.killpg(p.pid, 9)
+        out, _ = p.communicate()
+        stopped = True
+        # the half-made batch folder goes, so the retry starts clean and is not taken as read
+        first, last = ns.split(",")[0], ns.split(",")[-1]
+        for bid in (f"n{first}-{last}", f"n{first}-{last}r2"):
+            b = ROOT / "data/batches" / bid
+            if b.is_dir() and b.stat().st_mtime >= start - 5 and not (b / "reader_v2").exists():
+                shutil.rmtree(b, ignore_errors=True)
     shutil.rmtree(d, ignore_errors=True)
-    return ns, (r.stdout + r.stderr)[-600:]
+    return ns, (out or "")[-600:], stopped
 
 
 def read():
     """Chunks in parallel until the time budget: no new chunk once ~40 minutes are left."""
     budget = HOURS * 3600 - 40 * 60
+    skipped = set()  # chunks stopped for taking too long: tried again next run, not this one
     with cf.ThreadPoolExecutor(JOBS) as pool:
         running, slot = {}, 0
         while True:
             free = JOBS - len(running)
             if free and time.time() - T0 < budget:
-                taken = set(running.values())
-                for ns in [c for c in plan(JOBS * 2) if c not in taken][:free]:
+                taken = set(running.values()) | skipped
+                for ns in [c for c in plan(JOBS * 2 + len(skipped)) if c not in taken][:free]:
                     slot += 1
                     running[pool.submit(chunk, ns, slot)] = ns
             if not running:
                 return
             done, _ = cf.wait(running, return_when=cf.FIRST_COMPLETED)
             for f in done:
-                ns, tail = f.result()
+                ns, tail, stopped = f.result()
                 del running[f]
+                if stopped:
+                    skipped.add(ns)
+                    log("chunk", ns, f"stopped after {CHUNK_MIN:.0f} min - left for the next run")
+                    continue
                 log("chunk", ns, "done:", tail.strip().splitlines()[-1:] if tail.strip() else "")
                 if HELPER:
                     first, last = ns.split(",")[0], ns.split(",")[-1]
