@@ -3,7 +3,7 @@
 Needs SUPABASE_URL and SUPABASE_SERVICE_KEY in the environment (GitHub secrets);
 without them it does nothing. Batches already loaded are skipped (reports.batch).
 """
-import csv, glob, json, os, sys
+import csv, datetime, glob, json, os, sys
 import requests
 
 URL, KEY = os.environ.get("SUPABASE_URL", "").rstrip("/"), os.environ.get("SUPABASE_SERVICE_KEY", "")
@@ -23,11 +23,21 @@ def up(table, rows):
 
 have = {x["batch"] for x in requests.get(f"{URL}/rest/v1/reports?select=batch", headers=H, timeout=60).json() if x.get("batch")}
 num = lambda v: None if v in ("", None) else float(v)
+
+
+def day(v):  # a misread date (2017-01-47) failed its batch, and every batch after it was never loaded
+    try:
+        datetime.date.fromisoformat(v)
+        return v
+    except (TypeError, ValueError):
+        return None
+
+
 for d in sorted(glob.glob("data/batches/*/")):
     b = os.path.basename(d.rstrip("/"))
     if b in have or not os.path.exists(d + "lots.csv"):
         continue
-    aucs = [dict(auction_id=a["auction_id"], auctioneer=a["auctioneer"], branch=a["branch"], auction_date=a["date"] or None,
+    aucs = [dict(auction_id=a["auction_id"], auctioneer=a["auctioneer"], branch=a["branch"], auction_date=day(a["date"]),
                  auction_no=a["auction_no"], **{k: num(a[k]) for k in ("arrivals_kg", "sold_kg", "withdrawn_kg", "value_rs", "max_rs", "min_rs", "avg_rs", "lots_kg", "coverage_pct")},
                  lots_found=int(float(a["lots_found"] or 0)), batch=b) for a in csv.DictReader(open(d + "auctions.csv"))]
     seq, lots = {}, []

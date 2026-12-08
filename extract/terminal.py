@@ -74,6 +74,14 @@ def mix(L, key, names):
     return [round(100 * sum(x['q'] for x in L if x[key] == n) / q) for n in names]
 
 
+def real(d):
+    try:
+        D.date.fromisoformat(d)
+        return True
+    except ValueError:
+        return False
+
+
 def main(dirs, out, listed=None):
     rows, aucs = [], []
     if dirs == 'ALL':
@@ -84,11 +92,11 @@ def main(dirs, out, listed=None):
         aucs += list(csv.DictReader(open(f'{d}/auctions.csv')))
     fixdate = {}
     for a in aucs:
-        if a.get('date') and not ('2016-01-01' <= a['date'] <= D.date.today().isoformat()):
-            a['date'] = ''      # a misread year (2028): the file name's date instead
+        if a.get('date') and not (real(a['date']) and '2016-01-01' <= a['date'] <= D.date.today().isoformat()):
+            a['date'] = ''      # a misread year (2028) or day (2017-01-47): the file name's date instead
         if not a.get('date'):  # summary date unread: take it from the report's file name (..._DD_MM_YYYY_...)
             m = re.search(r'_(\d{2})_(\d{2})_(\d{4})_', a['auction_id'] + '_')
-            if m: a['date'] = f"{m[3]}-{m[2]}-{m[1]}"
+            if m and real(f"{m[3]}-{m[2]}-{m[1]}"): a['date'] = f"{m[3]}-{m[2]}-{m[1]}"
         fixdate[a['auction_id']] = a.get('date', '')
     aucs = [a for a in aucs if a.get('date')]
     for a in aucs:

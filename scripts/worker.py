@@ -131,15 +131,18 @@ def plan(n):
     return [c["ns"] for c in json.loads(out.stdout.splitlines()[0])["include"]]
 
 
-# A chunk normally takes 5-35 minutes. One that runs past CHUNK_MIN is stopped and left
-# for the next run: on 6-7 Dec 2026 a single chunk took 2 h 9 min and carried the run
-# past Render's 12-hour limit (the run was killed: "Timed out").
-CHUNK_MIN = float(os.environ.get("CHUNK_MIN", "40"))
+# A chunk takes from a few minutes to well over an hour (the older reports, several chunks
+# side by side). It is stopped, and left for the next run, only when it would carry the run
+# past Render's 12-hour limit - on 6-7 Dec 2026 one took 2 h 9 min and the run was killed
+# ("Timed out") - or after CHUNK_MIN. (7-8 Dec 2026: a fixed 40 minutes stopped every chunk
+# of the older reports, so for ten hours nothing was read.)
+CHUNK_MIN = float(os.environ.get("CHUNK_MIN", "240"))
+END = T0 + HOURS * 3600 + 50 * 60  # 11 h 20 min by default: 40 minutes left to save and publish
 
 
 def chunk(ns, i):
     """One chunk in its own folder (run_chunk.sh works in ./work, ./outs, ./chunk.db).
-    Returns (ns, tail of its output, True if it was stopped for taking too long)."""
+    Returns (ns, tail of its output, when it began if it had to be stopped - else 0)."""
     d = Path(f"/tmp/chunk{i}")
     shutil.rmtree(d, ignore_errors=True)
     d.mkdir(parents=True)
@@ -150,26 +153,32 @@ def chunk(ns, i):
     p = subprocess.Popen(["bash", "scripts/run_chunk.sh", ns], cwd=d, env=env, stdout=subprocess.PIPE,
                          stderr=subprocess.STDOUT, text=True, start_new_session=True)
     start = time.time()
+    stopped = 0
     try:
-        out, _ = p.communicate(timeout=CHUNK_MIN * 60)
-        stopped = False
+        out, _ = p.communicate(timeout=max(60, min(CHUNK_MIN * 60, END - start)))
     except subprocess.TimeoutExpired:
         os.killpg(p.pid, 9)
         out, _ = p.communicate()
-        stopped = True
-        # the half-made batch folder goes, so the retry starts clean and is not taken as read
-        first, last = ns.split(",")[0], ns.split(",")[-1]
-        for bid in (f"n{first}-{last}", f"n{first}-{last}r2"):
-            b = ROOT / "data/batches" / bid
-            if b.is_dir() and b.stat().st_mtime >= start - 5 and not (b / "reader_v2").exists():
-                shutil.rmtree(b, ignore_errors=True)
+        stopped = start
     shutil.rmtree(d, ignore_errors=True)
     return ns, (out or "")[-600:], stopped
 
 
+def drop_half_made(ns, start):
+    """A stopped chunk's half-made batch folder goes, so the retry starts clean and is not
+    taken as read. Only read() calls this, in its own thread: when the chunk's thread did it,
+    save() met a folder that had just vanished and the whole run failed (8 Dec 2026)."""
+    first, last = ns.split(",")[0], ns.split(",")[-1]
+    for bid in (f"n{first}-{last}", f"n{first}-{last}r2"):
+        b = ROOT / "data/batches" / bid
+        if b.is_dir() and b.stat().st_mtime >= start - 5 and not (b / "reader_v2").exists():
+            shutil.rmtree(b, ignore_errors=True)
+
+
 def read():
-    """Chunks in parallel until the time budget: no new chunk once ~40 minutes are left."""
-    budget = HOURS * 3600 - 40 * 60
+    """Chunks in parallel until the time budget: no new chunk in the run's last two hours,
+    which is what a chunk of the older reports can take."""
+    budget = END - T0 - 2 * 3600
     skipped = set()  # chunks stopped for taking too long: tried again next run, not this one
     with cf.ThreadPoolExecutor(JOBS) as pool:
         running, slot = {}, 0
@@ -188,7 +197,8 @@ def read():
                 del running[f]
                 if stopped:
                     skipped.add(ns)
-                    log("chunk", ns, f"stopped after {CHUNK_MIN:.0f} min - left for the next run")
+                    drop_half_made(ns, stopped)
+                    log("chunk", ns, f"stopped after {(time.time() - stopped) / 60:.0f} min - left for the next run")
                     continue
                 log("chunk", ns, "done:", tail.strip().splitlines()[-1:] if tail.strip() else "")
                 if HELPER:
