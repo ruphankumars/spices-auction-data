@@ -140,10 +140,19 @@ def main(dirs, out, listed=None):
     mavg = tv / tq
 
     daily = C.defaultdict(lambda: [0.0, 0.0, 0.0, 1e9])
+    # A misread auction (an average of Rs 80,000/kg, or 38,000 t in a day) bent
+    # the whole chart (11 Dec 2026): only auctions with a believable total and
+    # average count, and only believable day highs and lows.
+    ok = lambda r: 300 <= r <= 10000
     for a in aucs:
+        kg, val = float(a['sold_kg'] or 0), float(a['value_rs'] or 0)
+        if not (0 < kg <= 500000 and ok(val / kg)):
+            continue
         s = daily[a['date']]
-        s[0] += float(a['sold_kg']); s[1] += float(a['value_rs'])
-        s[2] = max(s[2], float(a['max_rs'] or 0)); s[3] = min(s[3], float(a['min_rs'] or 1e9))
+        s[0] += kg; s[1] += val
+        hi, lo = float(a['max_rs'] or 0), float(a['min_rs'] or 0)
+        if ok(hi): s[2] = max(s[2], hi)
+        if ok(lo): s[3] = min(s[3], lo)
 
     hs = C.defaultdict(lambda: dict(kg=0, v=0, arr=0, wd=0, n=0, buy=C.Counter()))
     for a in aucs:
@@ -178,8 +187,8 @@ def main(dirs, out, listed=None):
                     wd=[round(wd.get(i, 0)) for i in range(7)], houses=per)
 
     top = sorted(bs, key=lambda b: -sum(x['q'] for x in bs[b]))
-    buyers = [buyer(b, bs[b]) for b in top[:40]]
-    matrix = [[b] + [round(sum(x['q'] for x in bs[b] if x['code'] == c)) for c in codes] for b in top[:12]]
+    buyers = [buyer(b, bs[b]) for b in top[:200]]  # every panel scrolls to its last name (11 Dec 2026)
+    matrix = [[b] + [round(sum(x['q'] for x in bs[b] if x['code'] == c)) for c in codes] for b in top[:40]]
 
     ladder = C.Counter()
     for r in rows:
@@ -191,13 +200,13 @@ def main(dirs, out, listed=None):
         if r['seller'] not in GENERIC:
             ss[r['seller']].append(r)
     sellers = []
-    for s in sorted(ss, key=lambda s: -sum(x['q'] for x in ss[s]))[:15]:
+    for s in sorted(ss, key=lambda s: -sum(x['q'] for x in ss[s]))[:100]:
         L = ss[s]; q = sum(x['q'] for x in L)
         sellers.append(dict(name=s, kg=round(q), lots=len(L), prem=round(sum(x['prem'] * x['q'] for x in L) / q),
                             high=mix(L, 'band', 'H')[0], buyers=len({x['buyer'] for x in L}), houses=len({x['code'] for x in L}),
                             top=C.Counter(x['buyer'] for x in L).most_common(1)[0][0]))
     both = sorted([dict(name=n, bought=round(sum(x['q'] for x in bs[n])), sold=round(sum(x['q'] for x in ss[n]))) for n in set(bs) & set(ss)],
-                  key=lambda x: -(x['bought'] + x['sold']))[:8]
+                  key=lambda x: -(x['bought'] + x['sold']))[:50]
     bq = sorted((sum(x['q'] for x in L) for L in bs.values()), reverse=True)
     lead = C.Counter()
     for L in by.values():
@@ -212,12 +221,12 @@ def main(dirs, out, listed=None):
         status=_status(len(aucs), listed, aucs),
         kpi=dict(reports=len(aucs), lots=len(rows), kg=round(tq), value=round(tv), avg=round(mavg, 1),
                  buyers=len(bs), sellers=len(ss), houses=len(codes), first=min(a['date'] for a in aucs), last=max(a['date'] for a in aucs)),
-        daily=[dict(date=k, kg=round(v[0]), avg=round(v[1] / v[0], 1), hi=v[2], lo=v[3]) for k, v in sorted(daily.items()) if v[0]],
+        daily=[dict(date=k, kg=round(v[0]), avg=round(v[1] / v[0], 1), hi=v[2], lo=v[3] if v[3] < 1e9 else 0) for k, v in sorted(daily.items()) if v[0]],
         houses=houses, buyers=buyers, matrix=dict(houses=codes, rows=matrix),
         ladder=[[k, round(v)] for k, v in sorted(ladder.items())], curve=curve, sellers=sellers, both=both,
         conc=dict(top5=round(100 * sum(bq[:5]) / tq, 1), top10=round(100 * sum(bq[:10]) / tq, 1), top20=round(100 * sum(bq[:20]) / tq, 1)),
-        leaders=lead.most_common(6),
-        odd=dict(n=len(odd), ex=[dict(code=x['code'], date=x['date'], lot=x['lot_no'], buyer=x['buyer'], rate=round(x['r']), prem=round(x['prem'])) for x in odd[:6]]),
+        leaders=lead.most_common(50),
+        odd=dict(n=len(odd), ex=[dict(code=x['code'], date=x['date'], lot=x['lot_no'], buyer=x['buyer'], rate=round(x['r']), prem=round(x['prem'])) for x in odd[:50]]),
         replay=dict(code=R[0]['code'], date=R[0]['date'], avg=round(sum(x['v'] for x in R) / sum(x['q'] for x in R)), rates=[round(x['r']) for x in R]),
     )
     json.dump(snap, open(out, 'w'), separators=(',', ':'))
