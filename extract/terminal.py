@@ -45,6 +45,44 @@ def lots_json(rows, aucs, by, path, listed=None, cap=40000):
     json.dump(dict(H=H, B=B, S=S, DT=DT, A=A, L=L, status=_status(len(aucs), listed, aucs)), open(path, 'w'), separators=(',', ':'))
 
 
+def lots_years(rows, aucs, by, d, listed, dq):
+    """Every cleaned lot for the one Auction Terminal (11 Dec 2026), a file a year:
+
+    lots/meta.json  H houses, B buyers, S sellers, DT dates, Y {year: lots}, dq, status
+    lots/<year>.json  A [[house, date, lots]...] in date order, then per lot, in each
+                      auction's sale order, five columns: b buyer, s seller,
+                      q kg x 10, r rate, n lot number.
+    The page works out the rest (weekday, premium, band, slot, size).
+    """
+    os.makedirs(d, exist_ok=True)
+    H, B, S, bi, si, hi = [], ['(name not read)'], ['(name not read)'], {}, {}, {}
+    def ix(name, lst, idx):
+        if name in GENERIC:
+            return 0
+        if name not in idx:
+            idx[name] = len(lst); lst.append(name)
+        return idx[name]
+    DT = sorted({a['date'] for a in aucs})
+    di = {x: i for i, x in enumerate(DT)}
+    years = C.defaultdict(lambda: dict(A=[], b=[], s=[], q=[], r=[], n=[]))
+    for a in sorted(aucs, key=lambda a: (a['date'], a['auction_id'])):
+        L = by.get(a['auction_id'], [])
+        if not L:
+            continue
+        if a['code'] not in hi:
+            hi[a['code']] = len(H); H.append(a['code'])
+        y = years[a['date'][:4]]
+        y['A'].append([hi[a['code']], di[a['date']], len(L)])
+        for x in L:
+            y['b'].append(ix(x['buyer'], B, bi)); y['s'].append(ix(x['seller'], S, si))
+            y['q'].append(round(x['q'] * 10)); y['r'].append(round(x['r'])); y['n'].append(x['ln'])
+    for k, y in years.items():
+        json.dump(y, open(os.path.join(d, f'{k}.json'), 'w'), separators=(',', ':'))
+    meta = dict(H=H, B=B, S=S, DT=DT, Y={k: len(y['q']) for k, y in sorted(years.items())}, dq=dq,
+                status=_status(len(aucs), listed, aucs), built=D.datetime.now(D.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'))
+    json.dump(meta, open(os.path.join(d, 'meta.json'), 'w'), separators=(',', ':'))
+
+
 def _status(n_aucs, listed, aucs):
     import glob, os
     done = failed = 0
@@ -102,6 +140,8 @@ def main(dirs, out, listed=None):
     for a in aucs:
         a['code'] = code(a['auctioneer'])
     rows = [r for r in rows if fixdate.get(r['auction_id'])]
+    from clean import clean
+    rows, aucs, dq = clean(rows, aucs, code)
     # one firm, many printed spellings (OCR noise, cut-off and wrapped cells): one name each
     from cluster import cluster
     for col in ('buyer', 'seller'):
@@ -135,6 +175,7 @@ def main(dirs, out, listed=None):
             x['prem'] = x['r'] - avg
             x['dec'] = min(9, i * 10 // n)
     lots_json(rows, aucs, by, os.path.join(os.path.dirname(out) or '.', 'lots.json'), listed)
+    lots_years(rows, aucs, by, os.path.join(os.path.dirname(out) or '.', 'lots'), listed, dq)
     tq = sum(r['q'] for r in rows)
     tv = sum(r['v'] for r in rows)
     mavg = tv / tq
@@ -219,6 +260,7 @@ def main(dirs, out, listed=None):
     snap = dict(
         built=D.datetime.now(D.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
         status=_status(len(aucs), listed, aucs),
+        dq=dq,
         kpi=dict(reports=len(aucs), lots=len(rows), kg=round(tq), value=round(tv), avg=round(mavg, 1),
                  buyers=len(bs), sellers=len(ss), houses=len(codes), first=min(a['date'] for a in aucs), last=max(a['date'] for a in aucs)),
         daily=[dict(date=k, kg=round(v[0]), avg=round(v[1] / v[0], 1), hi=v[2], lo=v[3] if v[3] < 1e9 else 0) for k, v in sorted(daily.items()) if v[0]],
