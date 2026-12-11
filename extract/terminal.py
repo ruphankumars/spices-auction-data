@@ -45,6 +45,44 @@ def lots_json(rows, aucs, by, path, listed=None, cap=40000):
     json.dump(dict(H=H, B=B, S=S, DT=DT, A=A, L=L, status=_status(len(aucs), listed, aucs)), open(path, 'w'), separators=(',', ':'))
 
 
+def lots_years(rows, aucs, by, d, listed, dq):
+    """Every cleaned lot for the one Auction Terminal (11 Dec 2026), a file a year:
+
+    lots/meta.json  H houses, B buyers, S sellers, DT dates, Y {year: lots}, dq, status
+    lots/<year>.json  A [[house, date, lots]...] in date order, then per lot, in each
+                      auction's sale order, five columns: b buyer, s seller,
+                      q kg x 10, r rate, n lot number.
+    The page works out the rest (weekday, premium, band, slot, size).
+    """
+    os.makedirs(d, exist_ok=True)
+    H, B, S, bi, si, hi = [], ['(name not read)'], ['(name not read)'], {}, {}, {}
+    def ix(name, lst, idx):
+        if name in GENERIC:
+            return 0
+        if name not in idx:
+            idx[name] = len(lst); lst.append(name)
+        return idx[name]
+    DT = sorted({a['date'] for a in aucs})
+    di = {x: i for i, x in enumerate(DT)}
+    years = C.defaultdict(lambda: dict(A=[], b=[], s=[], q=[], r=[], n=[]))
+    for a in sorted(aucs, key=lambda a: (a['date'], a['auction_id'])):
+        L = by.get(a['auction_id'], [])
+        if not L:
+            continue
+        if a['code'] not in hi:
+            hi[a['code']] = len(H); H.append(a['code'])
+        y = years[a['date'][:4]]
+        y['A'].append([hi[a['code']], di[a['date']], len(L)])
+        for x in L:
+            y['b'].append(ix(x['buyer'], B, bi)); y['s'].append(ix(x['seller'], S, si))
+            y['q'].append(round(x['q'] * 10)); y['r'].append(round(x['r'])); y['n'].append(x['ln'])
+    for k, y in years.items():
+        json.dump(y, open(os.path.join(d, f'{k}.json'), 'w'), separators=(',', ':'))
+    meta = dict(H=H, B=B, S=S, DT=DT, Y={k: len(y['q']) for k, y in sorted(years.items())}, dq=dq,
+                status=_status(len(aucs), listed, aucs), built=D.datetime.now(D.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'))
+    json.dump(meta, open(os.path.join(d, 'meta.json'), 'w'), separators=(',', ':'))
+
+
 def _status(n_aucs, listed, aucs):
     import glob, os
     done = failed = 0
@@ -102,6 +140,8 @@ def main(dirs, out, listed=None):
     for a in aucs:
         a['code'] = code(a['auctioneer'])
     rows = [r for r in rows if fixdate.get(r['auction_id'])]
+    from clean import clean
+    rows, aucs, dq = clean(rows, aucs, code)
     # one firm, many printed spellings (OCR noise, cut-off and wrapped cells): one name each
     from cluster import cluster
     for col in ('buyer', 'seller'):
@@ -135,15 +175,25 @@ def main(dirs, out, listed=None):
             x['prem'] = x['r'] - avg
             x['dec'] = min(9, i * 10 // n)
     lots_json(rows, aucs, by, os.path.join(os.path.dirname(out) or '.', 'lots.json'), listed)
+    lots_years(rows, aucs, by, os.path.join(os.path.dirname(out) or '.', 'lots'), listed, dq)
     tq = sum(r['q'] for r in rows)
     tv = sum(r['v'] for r in rows)
     mavg = tv / tq
 
     daily = C.defaultdict(lambda: [0.0, 0.0, 0.0, 1e9])
+    # A misread auction (an average of Rs 80,000/kg, or 38,000 t in a day) bent
+    # the whole chart (11 Dec 2026): only auctions with a believable total and
+    # average count, and only believable day highs and lows.
+    ok = lambda r: 300 <= r <= 10000
     for a in aucs:
+        kg, val = float(a['sold_kg'] or 0), float(a['value_rs'] or 0)
+        if not (0 < kg <= 500000 and ok(val / kg)):
+            continue
         s = daily[a['date']]
-        s[0] += float(a['sold_kg']); s[1] += float(a['value_rs'])
-        s[2] = max(s[2], float(a['max_rs'] or 0)); s[3] = min(s[3], float(a['min_rs'] or 1e9))
+        s[0] += kg; s[1] += val
+        hi, lo = float(a['max_rs'] or 0), float(a['min_rs'] or 0)
+        if ok(hi): s[2] = max(s[2], hi)
+        if ok(lo): s[3] = min(s[3], lo)
 
     hs = C.defaultdict(lambda: dict(kg=0, v=0, arr=0, wd=0, n=0, buy=C.Counter()))
     for a in aucs:
@@ -178,8 +228,8 @@ def main(dirs, out, listed=None):
                     wd=[round(wd.get(i, 0)) for i in range(7)], houses=per)
 
     top = sorted(bs, key=lambda b: -sum(x['q'] for x in bs[b]))
-    buyers = [buyer(b, bs[b]) for b in top[:40]]
-    matrix = [[b] + [round(sum(x['q'] for x in bs[b] if x['code'] == c)) for c in codes] for b in top[:12]]
+    buyers = [buyer(b, bs[b]) for b in top[:200]]  # every panel scrolls to its last name (11 Dec 2026)
+    matrix = [[b] + [round(sum(x['q'] for x in bs[b] if x['code'] == c)) for c in codes] for b in top[:40]]
 
     ladder = C.Counter()
     for r in rows:
@@ -191,13 +241,13 @@ def main(dirs, out, listed=None):
         if r['seller'] not in GENERIC:
             ss[r['seller']].append(r)
     sellers = []
-    for s in sorted(ss, key=lambda s: -sum(x['q'] for x in ss[s]))[:15]:
+    for s in sorted(ss, key=lambda s: -sum(x['q'] for x in ss[s]))[:100]:
         L = ss[s]; q = sum(x['q'] for x in L)
         sellers.append(dict(name=s, kg=round(q), lots=len(L), prem=round(sum(x['prem'] * x['q'] for x in L) / q),
                             high=mix(L, 'band', 'H')[0], buyers=len({x['buyer'] for x in L}), houses=len({x['code'] for x in L}),
                             top=C.Counter(x['buyer'] for x in L).most_common(1)[0][0]))
     both = sorted([dict(name=n, bought=round(sum(x['q'] for x in bs[n])), sold=round(sum(x['q'] for x in ss[n]))) for n in set(bs) & set(ss)],
-                  key=lambda x: -(x['bought'] + x['sold']))[:8]
+                  key=lambda x: -(x['bought'] + x['sold']))[:50]
     bq = sorted((sum(x['q'] for x in L) for L in bs.values()), reverse=True)
     lead = C.Counter()
     for L in by.values():
@@ -210,14 +260,15 @@ def main(dirs, out, listed=None):
     snap = dict(
         built=D.datetime.now(D.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
         status=_status(len(aucs), listed, aucs),
+        dq=dq,
         kpi=dict(reports=len(aucs), lots=len(rows), kg=round(tq), value=round(tv), avg=round(mavg, 1),
                  buyers=len(bs), sellers=len(ss), houses=len(codes), first=min(a['date'] for a in aucs), last=max(a['date'] for a in aucs)),
-        daily=[dict(date=k, kg=round(v[0]), avg=round(v[1] / v[0], 1), hi=v[2], lo=v[3]) for k, v in sorted(daily.items()) if v[0]],
+        daily=[dict(date=k, kg=round(v[0]), avg=round(v[1] / v[0], 1), hi=v[2], lo=v[3] if v[3] < 1e9 else 0) for k, v in sorted(daily.items()) if v[0]],
         houses=houses, buyers=buyers, matrix=dict(houses=codes, rows=matrix),
         ladder=[[k, round(v)] for k, v in sorted(ladder.items())], curve=curve, sellers=sellers, both=both,
         conc=dict(top5=round(100 * sum(bq[:5]) / tq, 1), top10=round(100 * sum(bq[:10]) / tq, 1), top20=round(100 * sum(bq[:20]) / tq, 1)),
-        leaders=lead.most_common(6),
-        odd=dict(n=len(odd), ex=[dict(code=x['code'], date=x['date'], lot=x['lot_no'], buyer=x['buyer'], rate=round(x['r']), prem=round(x['prem'])) for x in odd[:6]]),
+        leaders=lead.most_common(50),
+        odd=dict(n=len(odd), ex=[dict(code=x['code'], date=x['date'], lot=x['lot_no'], buyer=x['buyer'], rate=round(x['r']), prem=round(x['prem'])) for x in odd[:50]]),
         replay=dict(code=R[0]['code'], date=R[0]['date'], avg=round(sum(x['v'] for x in R) / sum(x['q'] for x in R)), rates=[round(x['r']) for x in R]),
     )
     json.dump(snap, open(out, 'w'), separators=(',', ':'))

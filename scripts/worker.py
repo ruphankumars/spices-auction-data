@@ -225,7 +225,13 @@ def publish():
         p = ROOT / "data" / f
         if p.exists():
             put(f"{PUBLIC}/{f}", p.read_bytes(), "application/json")
-    log("published lots.json and terminal.json")
+    # The one terminal's cleaned lots, a file a year (11 Dec 2026); meta last so a
+    # page never sees a year count without its file.
+    ys = sorted((ROOT / "data" / "lots").glob("[0-9]*.json"))
+    for p in ys + [ROOT / "data" / "lots" / "meta.json"]:
+        if p.exists():
+            put(f"{PUBLIC}/lots/{p.name}", p.read_bytes(), "application/json")
+    log("published lots.json, terminal.json and", len(ys), "year files")
 
 
 def schedule():
