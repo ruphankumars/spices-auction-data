@@ -176,6 +176,19 @@ def main(dirs, out, listed=None):
             x['dec'] = min(9, i * 10 // n)
     lots_json(rows, aucs, by, os.path.join(os.path.dirname(out) or '.', 'lots.json'), listed)
     lots_years(rows, aucs, by, os.path.join(os.path.dirname(out) or '.', 'lots'), listed, dq)
+    summary(rows, aucs, by, listed, dq, out)
+    # The overview's Before GST / After GST tabs (Ruphan, 11 Dec 2026): the same
+    # summary for each side of 1 July 2017.
+    for tag, keep in (('pre', lambda d: d < '2017-07-01'), ('post', lambda d: d >= '2017-07-01')):
+        A = [a for a in aucs if keep(a['date'])]
+        if not A:
+            continue
+        ids = {a['auction_id'] for a in A}
+        summary([r for r in rows if r['auction_id'] in ids], A, {k: v for k, v in by.items() if k in ids}, listed, dq,
+                out.replace('.json', f'_{tag}.json'))
+
+
+def summary(rows, aucs, by, listed, dq, out):
     tq = sum(r['q'] for r in rows)
     tv = sum(r['v'] for r in rows)
     mavg = tv / tq

@@ -221,7 +221,7 @@ def publish():
     LAST[0] = time.time()
     run([sys.executable, "extract/terminal.py", "ALL", "data/terminal.json"], check=False)
     run([sys.executable, "scripts/load_supabase.py"], check=False)
-    for f in ("lots.json", "terminal.json"):
+    for f in ("lots.json", "terminal.json", "terminal_pre.json", "terminal_post.json"):
         p = ROOT / "data" / f
         if p.exists():
             put(f"{PUBLIC}/{f}", p.read_bytes(), "application/json")
