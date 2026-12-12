@@ -14,6 +14,9 @@ CANON = {'TRADING': 'TRADERS', 'EXPORT': 'EXPORTS', 'AGENCY': 'AGENCIES', 'ENTER
          'ESTATES': 'ESTATE', 'CARDAMOMS': 'CARDAMOM', 'PVT': 'PRIVATE', 'LTD': 'LIMITED', 'CO': 'COMPANY'}
 
 
+BIG_KG, SMALL_KG, ABSORB = 20000, 5000, 0.72   # step 4: a firm of 20 t+ takes in look-alikes under 5 t
+
+
 def _suffix_of(tok):
     """A token that is a cut-off or garbled form of a business word (TRADI, EXPOR, TRADERE...)."""
     if tok in CANON: return CANON[tok]
@@ -111,4 +114,58 @@ def cluster(names, qty):
             if s_ != s2 or f(j) == f(i): continue
             if c == c2 or difflib.SequenceMatcher(None, c, c2).ratio() >= 0.9:
                 u(j, i); break
+    # 4. OCR scraps of a big firm (Ruphan, 12 Dec 2026: VR EPOATS, VR EYSORTS, VR EXPDATS... beside VR EXPORTS):
+    #    a name that sold little is folded into the one big firm it reads most like, letters run together.
+    tot = C.Counter()
+    for i in keys:
+        tot[f(i)] += qty.get(i, 0)
+    flat = lambda n: re.sub(r"[^A-Z0-9]", "", n.upper())
+    big = C.defaultdict(list)
+    for r, t in tot.items():
+        fl = flat(names[r])
+        if t >= BIG_KG and len(fl) >= 6:
+            big[fl[:2]].append((fl, r, t))
+    def like(fl, bf, core, tok0, ks, kb):
+        """How a scrap reads against a big firm: its own words (core) nearly exact, the business word close."""
+        if ks[1] and kb[1]:
+            # both read with a business word: that word the same, the firm's own words nearly so
+            # (SHREE LAAD SPICES is not SHREEJA SPICES; GOLDEN SPIES TRADING is not GOLDEN TRADING)
+            if ks[1] != kb[1] or not ks[0] or not kb[0]:
+                return 0
+            if min(len(ks[0]), len(kb[0])) <= 3:
+                return difflib.SequenceMatcher(None, fl, bf).ratio() if ks[0] == kb[0] else 0
+            return difflib.SequenceMatcher(None, fl, bf).ratio() if difflib.SequenceMatcher(None, ks[0], kb[0]).ratio() >= 0.8 else 0
+        if core and bf.startswith(core):
+            k = len(core)
+            # a short name is a word of its own (SK SPICES is not SKS SPICES), or glued to a long one (VREXPURIS)
+            if k <= 3 and not (tok0 == core or (tok0.startswith(core) and len(tok0) >= k + 4)):
+                return 0
+            head, rest, brest = fl[:k], fl[k:], bf[k:]
+            if (head != core) if k <= 3 else difflib.SequenceMatcher(None, head, core).ratio() < 0.8:
+                return 0
+            if abs(len(rest) - len(brest)) > (1 if k <= 3 else max(2, 0.3 * len(brest))):
+                return 0
+            if rest and brest and difflib.SequenceMatcher(None, rest, brest).ratio() < 0.55:
+                return 0
+            return difflib.SequenceMatcher(None, fl, bf).ratio()
+        r = difflib.SequenceMatcher(None, fl, bf).ratio()
+        return r if r >= 0.85 else 0
+    for r, t in list(tot.items()):
+        if t >= SMALL_KG or f(r) != r:
+            continue
+        fl = flat(names[r])
+        if len(fl) < 6:
+            continue
+        tok0 = flat((names[r].split() or [''])[0])
+        best = []
+        for bf, br, bt in big.get(fl[:2], []):
+            if bt < t * 50 or abs(len(bf) - len(fl)) > 0.35 * max(len(bf), len(fl)):
+                continue
+            if difflib.SequenceMatcher(None, fl, bf).quick_ratio() < ABSORB:
+                continue
+            v = like(fl, bf, keys[br][0], tok0, keys[r], keys[br])
+            if v: best.append((v, br))
+        best.sort(reverse=True)
+        if best and best[0][0] >= ABSORB and (len(best) == 1 or best[1][0] < best[0][0] - 0.04):
+            u(best[0][1], r)
     return {i: f(i) for i in keys}
