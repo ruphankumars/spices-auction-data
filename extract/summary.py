@@ -6,6 +6,7 @@ words on the line; the combination that satisfies the checksum (with most votes)
 A report can hold several auctions (branches): each 'Advance Auction Report' page starts a new one.
 """
 import glob, os, re
+import unicodedata  # circled or fancy digits (①01) to plain ones, 13 Dec 2026
 from collections import Counter
 from itertools import product
 from rows import num_tokens, variants
@@ -41,7 +42,7 @@ def page_texts(d):
     for dd in d.split(","):
         for f in glob.glob(f"{dd}/p-*.txt"):
             pg = int(re.findall(r"\d+", os.path.basename(f))[0])
-            pages.setdefault(pg, []).append(open(f, errors="ignore").read())
+            pages.setdefault(pg, []).append(unicodedata.normalize("NFKC", open(f, errors="ignore").read()))
     return pages
 
 

@@ -8,6 +8,7 @@ Tables
   lots      one row per sold lot found and arithmetic-verified (qty x rate = value)
 """
 import glob, json, math, os, re, sqlite3, sys
+import unicodedata  # circled or fancy digits (①01) to plain ones, 13 Dec 2026
 from rows import find_triple, find_pairs, num_tokens, variants
 from decode import mine, decode
 from invoice import parse_invoices, cover
@@ -93,7 +94,7 @@ def extract_report(d, rmin=1000, rmax=8000):
     lines, stmt = [], {}
     for f in page_files(d):
         pg = int(re.findall(r"\d+", os.path.basename(f))[0])
-        txt = open(f, errors="ignore").read()
+        txt = unicodedata.normalize("NFKC", open(f, errors="ignore").read())
         st = stmt.setdefault(pg, [0, 0]); st[1] += 1
         if re.search(r"(BUYERS?|BIDDERS?)\W{0,3}\s*STATEMENT|TRADERS?\s+NAME", txt[:1500], re.I):
             st[0] += 1
@@ -241,7 +242,7 @@ def lot_slip(d, lo, hi, rmin, rmax, fixes):
     for dd in d.split(","):
         for f in glob.glob(f"{dd}/p-*.txt"):
             pg = int(re.findall(r"\d+", os.path.basename(f))[0])
-            t = open(f, errors="ignore").read()
+            t = unicodedata.normalize("NFKC", open(f, errors="ignore").read())
             if not (lo <= pg <= hi) or not re.search(r"LOT\s+SLIP", t, re.I):
                 continue
             for m in SLIP.finditer(t):
@@ -415,7 +416,7 @@ def assign_lots(rows, d):
     names = defaultdict(Counter)
     for dd in d.split(","):
         for f in glob.glob(f"{dd}/p-*.txt"):
-            for ln in open(f, errors="ignore"):
+            for ln in unicodedata.normalize("NFKC", open(f, errors="ignore").read()).splitlines(True):
                 toks = ln.replace(",", "").split()
                 lead = []
                 for t in toks[:4]:
