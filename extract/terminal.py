@@ -14,7 +14,7 @@ HOUSES = [('CPMCS', r'cardamom\s*planters.?\s*marketing|cpmcs'), ('CNS', r'clima
           ('SIGCL', r'south\s*indian\s*green|sigc'), ('CPA', r'cardamom\s*planters.?\s*assoc'), ('RNS', r'\brns\b'),
           ('IMCPC', r'idukki\s*mahila|imcp'), ('SIFEX', r'speciali?ty\s*indian'), ('CG', r'cardamom\s*growers'),
           ('ITCPC', r'traditional|itcpc'), ('HEADER', r'header'), ('MAS', r'\bmas\b'), ('SMTC', r'spice\s*more')]
-GENERIC = {'', 'PRIVATE LIMITED', 'LIMITED', 'CARDAMOM', 'TRADERS', 'SPICES'}
+GENERIC = {'', 'PRIVATE LIMITED', 'LIMITED', 'CARDAMOM', 'TRADERS', 'SPICES', 'Not in Spices Board list'}  # the last: a buyer not in the Board's lists counts as unread
 
 
 def _mean(a):
@@ -45,6 +45,10 @@ def lots_json(rows, aucs, by, path, listed=None, cap=40000):
     json.dump(dict(H=H, B=B, S=S, DT=DT, A=A, L=L, status=_status(len(aucs), listed, aucs)), open(path, 'w'), separators=(',', ':'))
 
 
+GST = '2017-07-01'
+OFFICIAL = {}   # official buyer name -> (trade code, state), filled in main()
+
+
 def lots_years(rows, aucs, by, d, listed, dq):
     """Every cleaned lot for the one Auction Terminal (11 Dec 2026), a file a year:
 
@@ -55,7 +59,7 @@ def lots_years(rows, aucs, by, d, listed, dq):
     The page works out the rest (weekday, premium, band, slot, size).
     """
     os.makedirs(d, exist_ok=True)
-    H, B, S, bi, si, hi = [], ['(name not read)'], ['(name not read)'], {}, {}, {}
+    H, B, S, bi, si, hi = [], ['(name not read / not in Spices Board list)'], ['(name not read)'], {}, {}, {}
     def ix(name, lst, idx):
         if name in GENERIC:
             return 0
@@ -78,7 +82,7 @@ def lots_years(rows, aucs, by, d, listed, dq):
             y['q'].append(round(x['q'] * 10)); y['r'].append(round(x['r'])); y['n'].append(x['ln'])
     for k, y in years.items():
         json.dump(y, open(os.path.join(d, f'{k}.json'), 'w'), separators=(',', ':'))
-    meta = dict(H=H, B=B, S=S, DT=DT, Y={k: len(y['q']) for k, y in sorted(years.items())}, dq=dq,
+    meta = dict(H=H, B=B, BC=[OFFICIAL.get(b, ('', ''))[0] for b in B], BS=[OFFICIAL.get(b, ('', ''))[1] for b in B], S=S, DT=DT, Y={k: len(y['q']) for k, y in sorted(years.items())}, dq=dq,
                 status=_status(len(aucs), listed, aucs), built=D.datetime.now(D.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'))
     json.dump(meta, open(os.path.join(d, 'meta.json'), 'w'), separators=(',', ':'))
 
@@ -136,10 +140,12 @@ def main(dirs, out, listed=None):
             m = re.search(r'_(\d{2})_(\d{2})_(\d{4})_', a['auction_id'] + '_')
             if m and real(f"{m[3]}-{m[2]}-{m[1]}"): a['date'] = f"{m[3]}-{m[2]}-{m[1]}"
         fixdate[a['auction_id']] = a.get('date', '')
-    aucs = [a for a in aucs if a.get('date')]
+    # After GST only (Ruphan, 16 Dec 2026: "remove before GST data completely"): auctions
+    # before 1 July 2017 are left out of every file.
+    aucs = [a for a in aucs if a.get('date') and a['date'] >= GST]
     for a in aucs:
         a['code'] = code(a['auctioneer'])
-    rows = [r for r in rows if fixdate.get(r['auction_id'])]
+    rows = [r for r in rows if fixdate.get(r['auction_id'], '') >= GST]
     from clean import clean
     rows, aucs, dq = clean(rows, aucs, code)
     # one firm, many printed spellings (OCR noise, cut-off and wrapped cells): one name each
@@ -150,6 +156,12 @@ def main(dirs, out, listed=None):
         q = C.Counter()
         for r in rows: q[ix.get(r[col].strip(), 0)] += float(r['qty_kg'])
         root = cluster(nm, q)
+        if col == 'buyer':   # buyers: only names from the Spices Board's trader lists
+            from official import official
+            on, oc, os_ = official(nm, root)
+            for i in range(1, len(nm)):
+                if on[i] not in OFFICIAL: OFFICIAL[on[i]] = (oc[i], os_[i])
+            root = {i: i for i in range(len(nm))}; nm = on
         for r in rows:
             i = ix.get(r[col].strip(), 0)
             if i: r[col] = nm[root[i]]

@@ -225,6 +225,8 @@ def publish():
         p = ROOT / "data" / f
         if p.exists():
             put(f"{PUBLIC}/{f}", p.read_bytes(), "application/json")
+    if not (ROOT / "data" / "terminal_pre.json").exists():   # after GST only (16 Dec 2026): no Before GST file
+        requests.delete(f"{URL}/storage/v1/object/{PUBLIC}", headers=H, json={"prefixes": ["terminal_pre.json"]}, timeout=60)
     # The one terminal's cleaned lots, a file a year (11 Dec 2026); meta last so a
     # page never sees a year count without its file.
     ys = sorted((ROOT / "data" / "lots").glob("[0-9]*.json"))
