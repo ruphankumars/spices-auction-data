@@ -17,6 +17,7 @@ pass var bash scripts/ocr_variants.sh
 D="$ROOT/outs/base,$ROOT/outs/multi/passC,$ROOT/outs/multi/passD,$ROOT/outs/multi/passE,$ROOT/outs/var/pass_hi,$ROOT/outs/var/pass_sharp,$ROOT/outs/var/pass_level"
 if python extract/build_db.py "$D" work/manifest.json AUTO chunk.db > outs/build.log 2>&1 && python extract/export.py chunk.db "$OUT" >> outs/build.log 2>&1; then
   python extract/recon.py chunk.db > "$OUT/recon.txt" 2>&1 || true
+  python extract/buyer_gst.py "$ROOT/outs/base" "$OUT" >> outs/build.log 2>&1 || true   # buyers' GSTINs (19 Dec 2026)
   touch "$OUT/reader_v2"   # read by the reader that knows the older C-FORM reports (plan.py)
 else
   tail -n 30 outs/build.log
