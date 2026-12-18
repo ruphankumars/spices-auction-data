@@ -82,9 +82,29 @@ def lots_years(rows, aucs, by, d, listed, dq):
             y['q'].append(round(x['q'] * 10)); y['r'].append(round(x['r'])); y['n'].append(x['ln'])
     for k, y in years.items():
         json.dump(y, open(os.path.join(d, f'{k}.json'), 'w'), separators=(',', ':'))
-    meta = dict(H=H, B=B, BC=[OFFICIAL.get(b, ('', ''))[0] for b in B], BS=[OFFICIAL.get(b, ('', ''))[1] for b in B], S=S, DT=DT, Y={k: len(y['q']) for k, y in sorted(years.items())}, dq=dq,
+    BC = [OFFICIAL.get(b, ('', ''))[0] for b in B]
+    gst = buyer_gstins()
+    meta = dict(H=H, B=B, BC=BC, BS=[OFFICIAL.get(b, ('', ''))[1] for b in B], BG=[gst.get(str(c).upper(), '') for c in BC], S=S, DT=DT, Y={k: len(y['q']) for k, y in sorted(years.items())}, dq=dq,
                 status=_status(len(aucs), listed, aucs), built=D.datetime.now(D.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'))
     json.dump(meta, open(os.path.join(d, 'meta.json'), 'w'), separators=(',', ':'))
+
+
+def buyer_gstins():
+    """Trade code -> GSTIN: read off the reports' Buyers Statement pages (data/batches/*/buyer_gst.json,
+    most-read wins), else the list read once from the reports already done (extract/buyer_gstin.json)."""
+    import glob
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    try:
+        from buyer_gst import votes
+        seed = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'buyer_gstin.json')))
+    except Exception:
+        votes, seed = None, {}
+    out = {k.upper(): v for k, v in seed.items()}
+    if votes:
+        for c, (g, n) in votes(glob.glob('data/batches/*/buyer_gst.json')).items():
+            if n >= 2 or c.upper() not in out:
+                out[c.upper()] = g
+    return out
 
 
 def _status(n_aucs, listed, aucs):
