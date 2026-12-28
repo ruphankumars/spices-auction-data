@@ -169,7 +169,7 @@ def extract_report(d, rmin=1000, rmax=8000):
             key = (round(q, 3), half(r))
             old = rows.get(key)
             if m and full:
-                twins.setdefault(key, {}).setdefault((pg, int(m.group(1).translate(LOTFIX))), []).append(rec)
+                twins.setdefault(key, {}).setdefault(int(m.group(1).translate(LOTFIX)), []).append(rec)
             if old:
                 old["votes"] += 1; old["score"] = max(old["score"], score); old["full"] = max(old["full"], full)
                 old["pen"] = min(old["pen"], pen)
@@ -552,7 +552,7 @@ def main(ocr_dir, manifest, truth_path, db):
         if not summ:
             print("no summary found:", rid); continue
         if auto:  # printed max/min are only hints; search half to double the (checked) average price
-            lo_r = max(500, min(x["avg"] for x in summ) / 2); hi_r = max(1000, max(x["avg"] for x in summ) * 2)
+            lo_r = 0.28 * min(x["avg"] for x in summ); hi_r = max(1000, max(x["avg"] for x in summ) * 2)
             lo_r = min([lo_r] + [x["min"] for x in summ if x.get("min") and x["min"] >= x["avg"] / 5])
             hi_r = max([hi_r] + [x["max"] for x in summ if x.get("max") and x["max"] <= x["avg"] * 5])
         else:
@@ -570,7 +570,8 @@ def main(ocr_dir, manifest, truth_path, db):
         bounds = [(x["first_page"], x["last_page"]) for x in summ] if auto else \
             {"0007_CPA_13_11_2026_001": [(1, 10), (11, 999)]}.get(rid, [(1, 999)] * len(aucs))
         for (aid, s), (lo, hi) in zip(aucs, bounds):
-            mine = [l for l in lots if lo <= l["page"] <= hi]
+            here = lambda pg: pg in s["pages"] if s.get("pages") else lo <= pg <= hi
+            mine = [l for l in lots if here(l["page"])]
             if auto:  # max / min price from rows that several engines read identically
                 sr = [l["r"] for l in mine if l["full"] and l["votes"] >= 3 and l["score"] >= 4]
                 if sr:
@@ -602,7 +603,7 @@ def main(ocr_dir, manifest, truth_path, db):
                 inv = parse_invoices(dd, lo, hi, s["sold"], s["value"], s.get("min", 1000), s.get("max", 8000))
                 mine, status = from_slip(slip, mine, wdset, s, inv)
             if status == "open" and s.get("sold"):
-                mine, status = select(mine, [c for c in cands if lo <= c["page"] <= hi], s["sold"], s["value"])
+                mine, status = select(mine, [c for c in cands if here(c["page"])], s["sold"], s["value"])
             if not any(l.get("invoice") for l in mine):
                 assign_lots(mine, ",".join(os.path.join(o, rid) for o in ocr_dir.split(",")))
             kg = sum(l["q"] for l in mine)

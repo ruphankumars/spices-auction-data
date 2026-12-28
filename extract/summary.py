@@ -234,6 +234,15 @@ def read_report(d):
             br = Counter(m.group(1).upper() for t in pages[pg] for m in re.finditer(r"Branch\s*:\s*([A-Za-z]{4,})", t))
             s.update(first_page=pg, last_page=end, branch=br.most_common(1)[0][0] if br and len(starts) > 1 else "")
             res.append(s)
+    # the two branches' pages can alternate (summaries together, then each Form C): go by the branch printed on each page
+    if len(res) > 1 and len({x["branch"] for x in res}) == len(res):
+        own, last = {x["branch"]: set() for x in res}, res[0]["branch"]
+        for p in allp:
+            br = Counter(m.group(1).upper() for t in pages[p] for m in re.finditer(r"Branch\s*:\s*([A-Za-z]{4,})", t) if m.group(1).upper() in own)
+            last = br.most_common(1)[0][0] if br else last
+            own[last].add(p)
+        for x in res:
+            x["pages"] = own[x["branch"]]
     if not res:
         c = read_cform(pages)
         if c:
