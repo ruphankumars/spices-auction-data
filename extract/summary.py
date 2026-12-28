@@ -234,6 +234,11 @@ def read_report(d):
             br = Counter(m.group(1).upper() for t in pages[pg] for m in re.finditer(r"Branch\s*:\s*([A-Za-z]{4,})", t))
             s.update(first_page=pg, last_page=end, branch=br.most_common(1)[0][0] if br and len(starts) > 1 else "")
             res.append(s)
+    # the summary page printed twice is one auction
+    seen = set()
+    res = [x for x in res if (k := (x["branch"], x["auction_no"], x["sold"], x["value"])) not in seen and not seen.add(k)]
+    if len(res) == 1 and starts and len(seen) == 1:
+        res[0]["first_page"], res[0]["last_page"] = allp[0], allp[-1]
     # the two branches' pages can alternate (summaries together, then each Form C): go by the branch printed on each page
     if len(res) > 1 and len({x["branch"] for x in res}) == len(res):
         own, last = {x["branch"]: set() for x in res}, res[0]["branch"]

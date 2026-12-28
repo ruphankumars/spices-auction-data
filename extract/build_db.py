@@ -121,6 +121,9 @@ def extract_report(d, rmin=1000, rmax=8000):
             st[0] += 4  # printed so by CPMCS and KCPMC; two passes seeing it are enough
         if SLIPHEAD.search(txt[:1500]):
             slips[pg] = slips.get(pg, 0) + 1
+            # its columns stand between dots of the printer: "134.200 :1062.00:PRS", "211 : 000", "345-700"
+            txt = re.sub(r"(?m)(^|[\s:])(\d{1,3})[ ]?[.:,-][ ]?(\d{3})(?=[\s:=,.|])", r"\1\2.\3", txt)
+            txt = re.sub(r"[:=•·*\"]", " ", txt)
         for ln in txt.split("\n"):
             ln = ln.rstrip("\n")
             lines.append((pg, ln))
@@ -425,6 +428,19 @@ def select(rows, cands, sold, value):
         # 5+ agreeing numbers on a row cannot be a misreading, so near-identical lots are both real
         (S if not r.get("twin") and (r["score"] >= 5 or (strong(r) and not clash)) else U).append(r)
     grid = lambda c: abs(c["q"] * 20 - round(c["q"] * 20)) < 1e-6 and abs(c["r"] - half(c["r"])) < 1e-6
+    if len(rows) * 5 < len(cands):
+        # CPMCS and KCPMC from Dec 2017 print the auction slips only, no values: a line most passes read alike is a lot,
+        # the rest are its misreadings unless the printed totals ask for them
+        cands = [c for c in cands if grid(c)]
+        by = sorted(c["votes"] for c in cands)
+        most = by[-(len(by) // 4) - 1] if by else 0  # as often as the clearer quarter is read
+        sure = [c for c in cands if c["votes"] >= 2 and c["votes"] >= 0.6 * most]
+        near = lambda c: any(k["page"] == c["page"] and (half(k["r"]) == half(c["r"]) and _near(k["q"], c["q"], "%.3f", 2)
+                             or abs(k["q"] - c["q"]) < 0.001) for k in sure)
+        S = S + [c for c in sure if not any(abs(c["q"] - k["q"]) < 0.001 and half(c["r"]) == half(k["r"]) for k in S)]
+        U = []
+        cands.sort(key=lambda c: -c["votes"])
+        cands = [dict(c, lot=c["lot"] or 0, votes=max(2, c["votes"])) for c in cands if c not in sure and not near(c)]
     pool = [u for u in U if grid(u)] + [
         c for c in cands if c["votes"] >= 2 and c["lot"] is not None and grid(c)
         and not any(abs(c["q"] - k["q"]) < 0.001 and half(c["r"]) == half(k["r"]) for k in S + U)]
@@ -603,7 +619,7 @@ def main(ocr_dir, manifest, truth_path, db):
                 inv = parse_invoices(dd, lo, hi, s["sold"], s["value"], s.get("min", 1000), s.get("max", 8000))
                 mine, status = from_slip(slip, mine, wdset, s, inv)
             if status == "open" and s.get("sold"):
-                mine, status = select(mine, [c for c in cands if here(c["page"])], s["sold"], s["value"])
+                mine, status = select(mine, [c for c in cands if here(c["page"]) and (len(mine) * 5 >= len(cands) or (s.get("min") or 0) - 0.5 <= c["r"] <= (s.get("max") or 1e9) + 0.5)], s["sold"], s["value"])
             if not any(l.get("invoice") for l in mine):
                 assign_lots(mine, ",".join(os.path.join(o, rid) for o in ocr_dir.split(",")))
             kg = sum(l["q"] for l in mine)
