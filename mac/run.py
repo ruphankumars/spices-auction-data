@@ -21,6 +21,7 @@ W.ROOT = R
 PY, TMP, LOG = sys.executable, Path("/tmp/audrun"), R / "done.jsonl"
 WORKERS = int(os.environ.get("JOBS", "2"))
 MAXN = int(sys.argv[1]) if len(sys.argv) > 1 else 10 ** 6
+QUICK = os.environ.get("QUICK") == "1"   # first round: the Mac's reader alone; what stays open waits in open/ for the second
 ORDER = os.environ.get("ORDER", "oldest")
 lock = threading.Lock()
 
@@ -36,7 +37,8 @@ def pending():
         done |= {e["href"] for e in ents if Path(e.get("file", "")).stem and Path(e["file"]).stem in a}
     for f in glob.glob(str(R / "data/batches/*/failed.json")) + glob.glob(str(R / "data/batches/*/unfetched.json")):
         done |= {e["href"] for e in json.load(open(f))}
-    t = [e for e in idx if e["href"] not in done]
+    held = {int(x.name) for x in (R / "open").glob("[0-9]*")} if QUICK else set()
+    t = [e for e in idx if e["href"] not in done and e["n"] not in held]
     return t[::-1] if ORDER == "oldest" else t
 
 
@@ -86,7 +88,7 @@ def one(e, d, pdf):
         rec, ok = build(d, got)
         if ok:
             break
-    if not ok:
+    if not ok and not QUICK:
         got += others(d, pdf)
         rec, ok = build(d, got)
     bid = f"n{e['n']}-{e['n']}m"; out = R / "data/batches" / bid
@@ -99,7 +101,9 @@ def one(e, d, pdf):
         (out / "reader_v2").touch()
     else:
         (out / "failed.json").write_text(json.dumps([{"href": e["href"], "why": "build failed"}]))
-    for t in range(4):
+    if not ok and QUICK:
+        shutil.rmtree(out, ignore_errors=True)
+    for t in range(4 if ok or not QUICK else 0):
         try:
             W.put_extra(bid); break
         except Exception as ex:
@@ -111,7 +115,7 @@ def one(e, d, pdf):
     # the text of one whose books stay open is kept, to try better rules on it without fetching again
     if not ok:
         k = R / "open" / str(e["n"]); shutil.rmtree(k, ignore_errors=True); k.mkdir(parents=True)
-        shutil.copytree(d / "v", k / "v"); shutil.copy(d / "work/manifest.json", k / "manifest.json")
+        shutil.copytree(d / "v", k / "v"); shutil.copy(d / "work/manifest.json", k / "manifest.json"); shutil.copy(pdf, k / pdf.name)
     shutil.rmtree(d, ignore_errors=True)
 
 
@@ -146,6 +150,7 @@ def main():
         print("state:", ex)
     todo = pending(); print("pending", len(todo), flush=True)
     todo = todo[:MAXN]
+    last = time.time()
     q = queue.Queue(maxsize=6)
 
     def work():
