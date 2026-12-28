@@ -99,8 +99,10 @@ def extract_report(d, rmin=1000, rmax=8000):
         pg = int(re.findall(r"\d+", os.path.basename(f))[0])
         txt = unicodedata.normalize("NFKC", open(f, errors="ignore").read())
         st = stmt.setdefault(pg, [0, 0]); st[1] += 1
-        if re.search(r"(BUYERS?|BIDDERS?)\W{0,3}\s*STATEMENT|TRADERS?\s+NAME|NAME\s+OF\s+BUYER.{0,60}KILO", txt[:1500], re.I):
+        if re.search(r"(BUYERS?|BIDDERS?)\W{0,3}\s*STATEMENT|TRADERS?\s+NAME", txt[:1500], re.I):
             st[0] += 1
+        elif re.search(r"NAME\s+OF\s+BUYER.{0,60}KILO", txt[:1500], re.I):
+            st[0] += 4  # printed so by CPMCS and KCPMC; two passes seeing it are enough
         if SLIPHEAD.search(txt[:1500]):
             slips[pg] = slips.get(pg, 0) + 1
         for ln in txt.split("\n"):
@@ -199,7 +201,7 @@ def extract_report(d, rmin=1000, rmax=8000):
     vals = sorted(r["v"] for r in rows.values() if round(r["r"]) != 1000)
     def copied(r):
         i = bisect.bisect_left(vals, r["v"] - 51)
-        return round(r["r"]) == 1000 and i < len(vals) and vals[i] <= r["v"] + 51
+        return round(r["r"]) == 1000 and not re.search(r"1,?000[.,]?00|1000\b", r["line"]) and i < len(vals) and vals[i] <= r["v"] + 51
     out = [r for r in rows.values() if not copied(r)]
     cands = []
     for (q, r), e in sorted(pairs.items(), key=lambda kv: -kv[1]["votes"]):
@@ -377,6 +379,15 @@ def select(rows, cands, sold, value):
         for b in srt[i + 1:]:
             if id(b) not in ghost and len(ta & ntoks(b)) >= 3 and not (abs(a["q"] - b["q"]) < 0.001 and round(a["r"]) == round(b["r"])):
                 ghost.add(id(b))
+    # one printed row (same page, number and name) decoded two ways: the reading most passes agree on stays
+    heads = {}
+    for r in srt:
+        m = re.match(r"\W*(\d{1,4})\W+([A-Z])", r.get("line", ""))
+        if m and id(r) not in ghost:
+            heads.setdefault((r["page"],) + m.groups(), []).append(r)
+    for g in heads.values():
+        top = max(g, key=lambda r: r["votes"])
+        ghost.update(id(r) for r in g if r["votes"] * 3 <= top["votes"])
     rows = [r for r in rows if id(r) not in ghost]
     S, U = [], []
     for r in rows:

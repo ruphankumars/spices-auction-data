@@ -109,7 +109,7 @@ def decode(line, inv, rmin, rmax, qmax=3000):
             R.add(float(round(x)))  # paise of a rate are always .00, whatever a faint print reads
         for a, tol in inv["alpha"]:
             rr = x / a
-            if rmin - 0.5 <= rr <= rmax + 0.5 and abs(rr - round(rr)) <= (0.03 if tol < 0.1 else 0.2):
+            if rmin - 0.5 <= rr <= rmax + 0.5 and abs(rr - round(rr)) <= (0.045 if tol < 0.1 else 0.2):
                 R.add(float(round(rr)))
     # a rate can also be recovered from the commission: commission = b * (q + a) * r, and from
     # commission together with value: a * r = commission / b - value
