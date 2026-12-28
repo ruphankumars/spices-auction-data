@@ -387,7 +387,7 @@ def select(rows, cands, sold, value):
             heads.setdefault((r["page"],) + m.groups(), []).append(r)
     for g in heads.values():
         top = max(g, key=lambda r: r["votes"])
-        ghost.update(id(r) for r in g if r["votes"] * 3 <= top["votes"])
+        ghost.update(id(r) for r in g if r["votes"] * 2 <= top["votes"])
     rows = [r for r in rows if id(r) not in ghost]
     S, U = [], []
     for r in rows:
@@ -416,6 +416,8 @@ def select(rows, cands, sold, value):
     # one lot still missing? the printed totals give its weight and price exactly
     dq = sold - total
     dv = value - sum(r["v"] for r in out)
+    if abs(dq) <= 0.15 and abs(dv) <= 1:  # rupees exact, printed kilos rounded by 100 g
+        return out, "closed"
     if dq >= 5:
         rr = round(dv / dq)
         if abs(dv - dq * rr) <= 0.5 and abs(dq * 10 - round(dq * 10)) < 0.01:
