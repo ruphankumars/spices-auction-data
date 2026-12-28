@@ -7,7 +7,7 @@ Tables
   auctions  one row per auction (a PDF can hold 2 branches); summary figures
   lots      one row per sold lot found and arithmetic-verified (qty x rate = value)
 """
-import glob, json, math, os, re, sqlite3, sys
+import bisect, glob, json, math, os, re, sqlite3, sys
 import unicodedata  # circled or fancy digits (①01) to plain ones, 13 Dec 2026
 from rows import find_triple, find_pairs, num_tokens, variants
 from decode import mine, decode
@@ -65,6 +65,9 @@ def lot_from_prefix(prefix):
 LOTLINE = re.compile(r"^\W*(\d{1,4})\W+(\d{1,3})\W+([\d,]+\.\d{1,3})\W+([\d,]+\.\d\d)\W+([A-Z][A-Z0-9&.]{1,7})\b")
 
 
+SLIPHEAD = re.compile(r"Bags\W+\w*\W*Quantity\W+Rate\W+Purchaser|Purchaser\W{0,3}Grad", re.I)
+
+
 def page_files(d):
     fs = []
     for dd in d.split(","):  # several OCR passes of the same pages; verified rows are merged
@@ -91,13 +94,15 @@ DOTGAP = re.compile(r"(?<![\d.,])(\d{1,8}) (\d{2,3})(?![\d.,])")
 
 def extract_report(d, rmin=1000, rmax=8000):
     """Decode every OCR pass of a report and merge. Returns (rows, value-less candidates)."""
-    lines, stmt = [], {}
+    lines, stmt, slips = [], {}, {}
     for f in page_files(d):
         pg = int(re.findall(r"\d+", os.path.basename(f))[0])
         txt = unicodedata.normalize("NFKC", open(f, errors="ignore").read())
         st = stmt.setdefault(pg, [0, 0]); st[1] += 1
-        if re.search(r"(BUYERS?|BIDDERS?)\W{0,3}\s*STATEMENT|TRADERS?\s+NAME", txt[:1500], re.I):
+        if re.search(r"(BUYERS?|BIDDERS?)\W{0,3}\s*STATEMENT|TRADERS?\s+NAME|NAME\s+OF\s+BUYER.{0,60}KILO", txt[:1500], re.I):
             st[0] += 1
+        if SLIPHEAD.search(txt[:1500]):
+            slips[pg] = slips.get(pg, 0) + 1
         for ln in txt.split("\n"):
             ln = ln.rstrip("\n")
             lines.append((pg, ln))
@@ -108,13 +113,15 @@ def extract_report(d, rmin=1000, rmax=8000):
                 lines.append((pg, dot))
     # invoice pages (Buyers Statement) list totals per buyer, not lots
     lines = [(pg, ln) for pg, ln in lines if stmt[pg][0] * 2 < stmt[pg][1]]
+    # an auction slip prints no value: a value "found" there is a misreading of the kilos
+    slips = {pg for pg, k in slips.items() if k >= 2 or k * 2 >= stmt[pg][1]}
     inv = mine([ln for _, ln in lines])
     rows, aux, pairs, wd = {}, {}, {}, set()
     # second round: a lot that no single reading decodes is decoded from all its readings pooled together
     groups, done = {}, set()
     for pg, ln in lines:
         m = LOTKEY.match(ln)
-        if m and not WDRAWN.search(ln):
+        if m and pg not in slips and not WDRAWN.search(ln):
             groups.setdefault(int(m.group(1).translate(LOTFIX)), []).append((pg, ln))
     work = [(pg, ln, None) for pg, ln in lines]
     for pg, ln, gk in work:
@@ -122,8 +129,8 @@ def extract_report(d, rmin=1000, rmax=8000):
             for pr in find_pairs(ln, rmin, rmax):
                 wd.add((pr["q"], pr["r"]))
             continue
-        d1 = decode(ln, inv, rmin, rmax)
-        t = None if d1 else find_triple(ln, rmin=rmin - 1, rmax=rmax + 1)
+        d1 = None if pg in slips else decode(ln, inv, rmin, rmax)
+        t = None if d1 or pg in slips else find_triple(ln, rmin=rmin - 1, rmax=rmax + 1)
         if d1 or t:
             if d1:
                 q, r, v, score, full, pen = d1["q"], d1["r"], d1["v"], d1["score"], int(d1["full"]), d1["pen"]
@@ -188,7 +195,12 @@ def extract_report(d, rmin=1000, rmax=8000):
             rec["lot"] = rec["lot"] or a["lot"]
             if not rec["buyer"]:
                 rec["buyer"] = a["code"]
-    out = list(rows.values())
+    # a cess of 0.1% of the value reads as "kilos at Rs 1,000": the real lot has the same value
+    vals = sorted(r["v"] for r in rows.values() if round(r["r"]) != 1000)
+    def copied(r):
+        i = bisect.bisect_left(vals, r["v"] - 51)
+        return round(r["r"]) == 1000 and i < len(vals) and vals[i] <= r["v"] + 51
+    out = [r for r in rows.values() if not copied(r)]
     cands = []
     for (q, r), e in sorted(pairs.items(), key=lambda kv: -kv[1]["votes"]):
         if (q, r) in wd:
