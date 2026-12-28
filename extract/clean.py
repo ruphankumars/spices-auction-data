@@ -43,7 +43,9 @@ def clean(rows, aucs, code):
             keep[a['auction_id']] = a
             continue
         old = keep.get(k)
-        if old is None or len(by_id[a['auction_id']]) > len(by_id[old['auction_id']]):
+        # the copy whose kilos add up to the printed total is the right one; else the one with more lots
+        best = lambda x: (99.95 <= (_f(x.get('coverage_pct')) or 0) <= 100.05, len(by_id[x['auction_id']]))
+        if old is None or best(a) > best(old):
             if old is not None:
                 dq['auction read twice (copy left out)'] += 1
             keep[k] = a
@@ -68,7 +70,7 @@ def clean(rows, aucs, code):
             if not good(r):
                 r2 = v / q if v and q else None
                 if good(r2):
-                    r = round(r2)
+                    r = round(r2 * 2) / 2
                     dq['rate fixed from value / qty'] += 1
                 else:
                     dq['rate unreadable (lot left out)'] += 1
