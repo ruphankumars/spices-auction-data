@@ -129,8 +129,9 @@ def again(q):
         for x in ("scripts", "extract", "data"):
             (d / x).symlink_to(R / x)
         shutil.copytree(k / "v", d / "v"); shutil.copy(k / "manifest.json", d / "work/manifest.json")
-        pdf = next(k.glob("*.pdf")); shutil.copy(pdf, d / "work/pdf" / pdf.name)
-        q.put((json.loads((k / "manifest.json").read_text())[0], d, d / "work/pdf" / pdf.name))
+        e = json.loads((k / "manifest.json").read_text())[0]; pdf = d / "work/pdf" / e["file"]
+        pdf.write_bytes((k / e["file"]).read_bytes() if (k / e["file"]).exists() else get(e["url"]).content)
+        q.put((e, d, pdf))
     for _ in range(WORKERS):
         q.put(None)
 
