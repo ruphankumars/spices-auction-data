@@ -113,7 +113,7 @@ def extract_report(d, rmin=1000, rmax=8000):
     for f in page_files(d):
         pg = int(re.findall(r"\d+", os.path.basename(f))[0])
         txt = unicodedata.normalize("NFKC", open(f, errors="ignore").read())
-        txt = one_line(txt)
+        txt = re.sub(r"(\d)\.?[ \t]{1,4}\.[ \t]?(\d{2,3})\b", r"\1.\2", one_line(txt))  # "102 .900" is one number
         st = stmt.setdefault(pg, [0, 0]); st[1] += 1
         if re.search(r"(BUYERS?|BIDDERS?)\W{0,3}\s*STATEMENT|TRADERS?\s+NAME", txt[:1500], re.I):
             st[0] += 1
