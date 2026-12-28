@@ -95,7 +95,12 @@ for n in 1...max(1, doc.numberOfPages) {
     autoreleasepool {
         guard let p = doc.page(at: n) else { return }
         var cache: [CGFloat: CGImage] = [:]
-        for m in modes {
+        for m in modes where m == "png" {   // the upright page as a picture, for the other readers
+            guard let img = render(p, dpi: 300) else { continue }
+            let up = turnedBy(img, quartersNeeded((try? read(img)) ?? [], CGFloat(img.width), CGFloat(img.height)))
+            try? ci.writePNGRepresentation(of: CIImage(cgImage: up), to: URL(fileURLWithPath: "\(out)/png/\(stem)/p-\(n).png"), format: .L8, colorSpace: CGColorSpaceCreateDeviceGray())
+        }
+        for m in modes where m != "png" {
             let dpi: CGFloat = m == "b" ? 400 : m == "d" ? 220 : 300
             guard let img = cache[dpi] ?? render(p, dpi: dpi) else { continue }
             cache[dpi] = img
