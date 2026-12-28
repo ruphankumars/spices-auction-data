@@ -21,6 +21,7 @@ W.ROOT = R
 PY, TMP, LOG = sys.executable, Path("/tmp/audrun"), R / "done.jsonl"
 WORKERS = int(os.environ.get("JOBS", "2"))
 MAXN = int(sys.argv[1]) if len(sys.argv) > 1 else 10 ** 6
+AGAIN = bool(os.environ.get("AGAIN"))
 QUICK = os.environ.get("QUICK") == "1"   # first round: the Mac's reader alone; what stays open waits in open/ for the second
 ORDER = os.environ.get("ORDER", "oldest")
 lock = threading.Lock()
@@ -80,15 +81,15 @@ def others(d, pdf):
 
 def one(e, d, pdf):
     t0 = time.time()
-    got = []
-    rec, ok = "", False
-    for more in ("abc", "de"):
+    got = [x.name for x in sorted((d / "v").iterdir())] if (d / "v").exists() else []  # AGAIN: already read
+    rec, ok = build(d, got) if got else ("", False)
+    for more in () if got else ("abc", "de"):
         sh([str(R / "mac/readpdf"), str(pdf), str(d / "v")] + list(more), d)
         got += list(more)
         rec, ok = build(d, got)
         if ok:
             break
-    if not ok and not QUICK:
+    if not ok and not QUICK and "t" not in got:
         got += others(d, pdf)
         rec, ok = build(d, got)
     bid = f"n{e['n']}-{e['n']}m"; out = R / "data/batches" / bid
@@ -116,7 +117,22 @@ def one(e, d, pdf):
     if not ok:
         k = R / "open" / str(e["n"]); shutil.rmtree(k, ignore_errors=True); k.mkdir(parents=True)
         shutil.copytree(d / "v", k / "v"); shutil.copy(d / "work/manifest.json", k / "manifest.json"); shutil.copy(pdf, k / pdf.name)
+    else:
+        shutil.rmtree(R / "open" / str(e["n"]), ignore_errors=True)
     shutil.rmtree(d, ignore_errors=True)
+
+
+def again(q):
+    """AGAIN=1: the open ones once more, from their kept text, with today's rules (and the other readers without QUICK)."""
+    for k in sorted((R / "open").iterdir(), key=lambda k: int(k.name)):
+        d = TMP / k.name; shutil.rmtree(d, ignore_errors=True); (d / "work/pdf").mkdir(parents=True)
+        for x in ("scripts", "extract", "data"):
+            (d / x).symlink_to(R / x)
+        shutil.copytree(k / "v", d / "v"); shutil.copy(k / "manifest.json", d / "work/manifest.json")
+        pdf = next(k.glob("*.pdf")); shutil.copy(pdf, d / "work/pdf" / pdf.name)
+        q.put((json.loads((k / "manifest.json").read_text())[0], d, d / "work/pdf" / pdf.name))
+    for _ in range(WORKERS):
+        q.put(None)
 
 
 def fetch(todo, q):
@@ -148,7 +164,7 @@ def main():
         W.refresh(); W.merge_extras()
     except Exception as ex:
         print("state:", ex)
-    todo = pending(); print("pending", len(todo), flush=True)
+    todo = [] if AGAIN else pending(); print("pending", len(todo), flush=True)
     todo = todo[:MAXN]
     last = time.time()
     q = queue.Queue(maxsize=6)
@@ -164,7 +180,7 @@ def main():
                 print("report", x[0]["n"], repr(ex), flush=True)
     ts = [threading.Thread(target=work) for _ in range(WORKERS)]
     [t.start() for t in ts]
-    fetch(todo, q)
+    again(q) if AGAIN else fetch(todo, q)
     [t.join() for t in ts]
     print("finished", flush=True)
 

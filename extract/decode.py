@@ -70,7 +70,7 @@ def mine(lines):
             ver.append((t["q"], t["r"], t["v"], [v[0] for _, v in line_values(ln)]))
     n = len(ver)
     halves = sum(1 for _, r, _, _ in ver if abs(r % 1 - 0.5) < 0.001)
-    inv = dict(alpha=[], beta=[], combo=[], n=n, half=halves >= 3 and halves > 0.01 * n)
+    inv = dict(alpha=[], beta=[], combo=[], n=n, half=halves > 0)
     if n < 8:
         return inv
     skip = lambda x, q, r, v: x <= 0 or abs(x - q) < 0.01 or abs(x - r) < 0.01 or abs(x - v) < 0.6

@@ -76,8 +76,9 @@ def one_line(txt):
     for ln, nx in zip(L, L[1:] + [""]):
         toks = split_row(ln)[2]
         m = re.match(r"\W*(?:\d{1,4}\s+)?(\d{3,4}[.,]\d\d\b(?:\s+[\d,]+[.,:]\d\d\b)?)", nx)
-        if len(toks) >= 3 and m:
-            ln = ln[: toks[-1][1]] + "   " + m.group(1) + "   " + ln[toks[-1][1]:]
+        if len(toks) >= 3 and m:  # kilos, price, value, refund, commission: the order every other house prints
+            two = m.group(1).split()
+            ln = ln[: toks[0][1]] + "   " + two[0] + "   " + ln[toks[0][1]: toks[-1][1]] + "   " + " ".join(two[1:]) + "   " + ln[toks[-1][1]:]
         out.append(ln)
     return "\n".join(out)
 
@@ -133,7 +134,7 @@ def extract_report(d, rmin=1000, rmax=8000):
     # an auction slip prints no value: a value "found" there is a misreading of the kilos
     slips = {pg for pg, k in slips.items() if k >= 2 or k * 2 >= stmt[pg][1]}
     inv = mine([ln for _, ln in lines])
-    rows, aux, pairs, wd = {}, {}, {}, set()
+    rows, aux, pairs, wd, twins = {}, {}, {}, set(), {}
     # second round: a lot that no single reading decodes is decoded from all its readings pooled together
     groups, done = {}, set()
     for pg, ln in lines:
@@ -167,6 +168,8 @@ def extract_report(d, rmin=1000, rmax=8000):
                        votes=1, score=score, full=full, ql=ql, pen=pen)
             key = (round(q, 3), half(r))
             old = rows.get(key)
+            if m and full:
+                twins.setdefault(key, {}).setdefault((pg, int(m.group(1).translate(LOTFIX))), []).append(rec)
             if old:
                 old["votes"] += 1; old["score"] = max(old["score"], score); old["full"] = max(old["full"], full)
                 old["pen"] = min(old["pen"], pen)
@@ -218,6 +221,18 @@ def extract_report(d, rmin=1000, rmax=8000):
         i = bisect.bisect_left(vals, r["v"] - 51)
         return half(r["r"]) == 1000 and not re.search(r"1,?000[.,]?00|1000\b", r["line"]) and i < len(vals) and vals[i] <= r["v"] + 51
     out = [r for r in rows.values() if not copied(r)]
+    # two lots can have the same kilos and price: each printed under its own number, in most passes
+    for key, by in twins.items():
+        seen = sorted((x for x in by.values() if len(x) >= 2), key=len, reverse=True)
+        for x in seen[1:]:
+            if len(x) * 2 > len(seen[0]) and key in rows:
+                out.append(dict(x[0], votes=len(x), score=3, twin=1))
+    # STC prints values in whole rupees
+    frac = [r for r in out if r["full"] and 0.05 < r["q"] * r["r"] % 1 < 0.95]
+    whole = lambda v: math.floor(v + 0.5)
+    if len(frac) >= 20 and sum(f"{whole(r['q'] * r['r'])}.00" in r["line"].replace(",", "") for r in frac) > 0.6 * len(frac):
+        for r in out:
+            r["v"] = float(whole(r["q"] * r["r"] + 1e-6))
     cands = []
     for (q, r), e in sorted(pairs.items(), key=lambda kv: -kv[1]["votes"]):
         if (q, r) in wd:
@@ -380,7 +395,7 @@ def select(rows, cands, sold, value):
     ghost = set()
     for a in rows:  # decimal-point ghosts (29.90 read as 2990): keep the plainer reading, else the usual lot size
         for b in rows:
-            if a is not b and half(a["r"]) == half(b["r"]) and any(abs(a["q"] - b["q"] * m) < 0.05 for m in (10, 100)):
+            if a is not b and not (a.get("twin") or b.get("twin")) and half(a["r"]) == half(b["r"]) and any(abs(a["q"] - b["q"] * m) < 0.05 for m in (10, 100)):
                 ka = (a.get("pen", 0), far(a)); kb = (b.get("pen", 0), far(b))
                 ghost.add(id(a) if ka > kb else id(b))
     # same physical line read two ways: rows sharing 3+ printed numbers are one lot; keep the stronger
@@ -408,7 +423,7 @@ def select(rows, cands, sold, value):
     for r in rows:
         clash = any(clashes(r, k) for k in S)
         # 5+ agreeing numbers on a row cannot be a misreading, so near-identical lots are both real
-        (S if r["score"] >= 5 or (strong(r) and not clash) else U).append(r)
+        (S if not r.get("twin") and (r["score"] >= 5 or (strong(r) and not clash)) else U).append(r)
     grid = lambda c: abs(c["q"] * 20 - round(c["q"] * 20)) < 1e-6 and abs(c["r"] - half(c["r"])) < 1e-6
     pool = [u for u in U if grid(u)] + [
         c for c in cands if c["votes"] >= 2 and c["lot"] is not None and grid(c)
@@ -423,6 +438,10 @@ def select(rows, cands, sold, value):
     out, total = list(S), sum(r["q"] for r in S)
     for r in pool:
         weak = not (r["full"] or r["score"] >= 3 or r.get("novalue"))
+        if r.get("twin"):
+            if total + r["q"] <= sold + 0.05:
+                out.append(r); total += r["q"]
+            continue
         if weak or (r.get("novalue") and total + r["q"] > sold + 0.05):
             continue
         if any(clashes(r, k) for k in out) and not r["full"]:
@@ -534,6 +553,8 @@ def main(ocr_dir, manifest, truth_path, db):
             print("no summary found:", rid); continue
         if auto:  # printed max/min are only hints; search half to double the (checked) average price
             lo_r = max(500, min(x["avg"] for x in summ) / 2); hi_r = max(1000, max(x["avg"] for x in summ) * 2)
+            lo_r = min([lo_r] + [x["min"] for x in summ if x.get("min") and x["min"] >= x["avg"] / 5])
+            hi_r = max([hi_r] + [x["max"] for x in summ if x.get("max") and x["max"] <= x["avg"] * 5])
         else:
             lo_r = min(x.get("min", 1000) for x in summ); hi_r = max(x.get("max", 8000) for x in summ)
         try:
