@@ -40,13 +40,44 @@ func filtered(_ img: CGImage, _ mode: String) -> CGImage {
     else { return img }
     return ci.createCGImage(i, from: CGRect(x: 0, y: 0, width: img.width, height: img.height)) ?? img
 }
-func lines(_ img: CGImage) throws -> [String] {
+/// The page turned a quarter (or half) so that its text runs left to right.
+func turnedBy(_ img: CGImage, _ quarters: Int) -> CGImage {
+    let q = ((quarters % 4) + 4) % 4
+    if q == 0 { return img }
+    let i = CIImage(cgImage: img).oriented(q == 1 ? .right : q == 2 ? .down : .left)   // clockwise quarters
+    return ci.createCGImage(i, from: i.extent) ?? img
+}
+func read(_ img: CGImage) throws -> [VNRecognizedTextObservation] {
     let req = VNRecognizeTextRequest()
     req.recognitionLevel = .accurate; req.usesLanguageCorrection = false; req.recognitionLanguages = ["en-US"]; req.minimumTextHeight = 0
     try VNImageRequestHandler(cgImage: img, options: [:]).perform([req])
+    return req.results ?? []
+}
+/// How many clockwise quarters bring the text upright: the way most letters of the page run.
+func quartersNeeded(_ obs: [VNRecognizedTextObservation], _ W: CGFloat, _ H: CGFloat) -> Int {
+    var votes = [0, 0, 0, 0]
+    for o in obs {
+        guard let t = o.topCandidates(1).first?.string, t.count >= 4 else { continue }
+        let dx = (o.topRight.x - o.topLeft.x) * W, dy = (o.topRight.y - o.topLeft.y) * H   // y grows upward
+        votes[abs(dx) >= abs(dy) ? (dx >= 0 ? 0 : 2) : (dy > 0 ? 1 : 3)] += t.count
+    }
+    return votes.firstIndex(of: votes.max()!)!
+}
+// Vision mixes in letters of other alphabets that look the same.
+let alike: [Character: Character] = ["\u{410}":"A","\u{412}":"B","\u{415}":"E","\u{41A}":"K","\u{41C}":"M","\u{41D}":"H","\u{41E}":"O","\u{420}":"P","\u{421}":"C","\u{422}":"T","\u{423}":"Y","\u{425}":"X","\u{418}":"N","\u{416}":"W","\u{417}":"3","\u{430}":"a","\u{435}":"e","\u{43E}":"o","\u{440}":"p","\u{441}":"c","\u{443}":"y","\u{445}":"x","\u{391}":"A","\u{392}":"B","\u{395}":"E","\u{397}":"H","\u{399}":"I","\u{39A}":"K","\u{39C}":"M","\u{39D}":"N","\u{39F}":"O","\u{3A1}":"P","\u{3A4}":"T","\u{3A5}":"Y","\u{3A7}":"X"]
+var turn: [Int: Int] = [:]   // page -> quarters, found on its first reading
+func lines(_ first: CGImage, page: Int) throws -> [String] {
+    var img = turnedBy(first, turn[page] ?? 0)
+    var obs = try read(img)
+    if turn[page] == nil {
+        let q = quartersNeeded(obs, CGFloat(img.width), CGFloat(img.height))
+        turn[page] = q
+        if q != 0 { img = turnedBy(first, q); obs = try read(img) }
+    }
     let H = CGFloat(img.height), W = CGFloat(img.width)
-    var items = (req.results ?? []).compactMap { o -> (y: CGFloat, x: CGFloat, h: CGFloat, t: String)? in
-        guard let t = o.topCandidates(1).first?.string else { return nil }
+    var items = obs.compactMap { o -> (y: CGFloat, x: CGFloat, h: CGFloat, t: String)? in
+        guard let raw = o.topCandidates(1).first?.string else { return nil }
+        let t = String(raw.map { alike[$0] ?? $0 })
         // a line that leans: its height at the left edge
         return ((1 - (o.topLeft.y + o.bottomLeft.y) / 2) * H, o.topLeft.x * W, (o.topLeft.y - o.bottomLeft.y) * H, t)
     }
@@ -68,7 +99,7 @@ for n in 1...max(1, doc.numberOfPages) {
             let dpi: CGFloat = m == "b" ? 400 : m == "d" ? 220 : 300
             guard let img = cache[dpi] ?? render(p, dpi: dpi) else { continue }
             cache[dpi] = img
-            let t = (try? lines(filtered(img, m))) ?? []
+            let t = (try? lines(filtered(img, m), page: n)) ?? []
             try? (t.joined(separator: "\n") + "\n").write(toFile: "\(out)/\(m)/\(stem)/p-\(n).txt", atomically: true, encoding: .utf8)
         }
     }
