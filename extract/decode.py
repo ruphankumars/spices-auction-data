@@ -65,7 +65,7 @@ def mine(lines):
     """Find the row formulas of one report from its already-verified rows."""
     ver = []
     for ln in lines:
-        t = find_triple(ln)
+        t = find_triple(ln, rmin=300)  # 2017 to 2019 sold below Rs 1,000 too
         if t and not t["derived"]:
             ver.append((t["q"], t["r"], t["v"], [v[0] for _, v in line_values(ln)]))
     n = len(ver)
