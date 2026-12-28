@@ -10,6 +10,7 @@ Tables
 import bisect, glob, json, math, os, re, sqlite3, sys
 import unicodedata  # circled or fancy digits (①01) to plain ones, 13 Dec 2026
 from rows import find_triple, find_pairs, num_tokens, variants
+from dotmatrix import fix_text
 from decode import half, mine, decode
 from invoice import parse_invoices, cover
 from summary import read_report
@@ -113,7 +114,7 @@ def extract_report(d, rmin=1000, rmax=8000):
     for f in page_files(d):
         pg = int(re.findall(r"\d+", os.path.basename(f))[0])
         txt = unicodedata.normalize("NFKC", open(f, errors="ignore").read())
-        txt = re.sub(r"(\d)\.?[ \t]{1,4}\.[ \t]?(\d{2,3})\b", r"\1.\2", one_line(txt))  # "102 .900" is one number
+        txt = re.sub(r"(\d)\.?[ \t]{1,4}\.[ \t]?(\d{2,3})\b", r"\1.\2", one_line(fix_text(txt)))  # "102 .900" is one number
         st = stmt.setdefault(pg, [0, 0]); st[1] += 1
         if re.search(r"(BUYERS?|BIDDERS?)\W{0,3}\s*STATEMENT|TRADERS?\s+NAME", txt[:1500], re.I):
             st[0] += 1
@@ -387,9 +388,34 @@ def from_slip(slip, rows, wdset, s, invoices):
     return out, "closed"
 
 
+def mend(out, others, gq, gv):
+    """One wrong row left: the printed totals say by how much. Exact in kilos and rupees, and only one way to do it."""
+    ok = lambda q, v: abs(q - gq) <= 0.011 and abs(v - gv) <= 1
+    ways = []
+    for i, r in enumerate(out):
+        if ok(-r["q"], -r["v"]):
+            ways.append((i, None))
+        q, v = round(r["q"] + gq, 3), r["v"] + gv
+        if q <= 0 or v <= 0:
+            continue
+        rr = half(v / q)
+        fq, fr = abs(q - r["q"]) < 0.001 or _near(q, r["q"], "%.2f", 1), half(r["r"]) == rr or _near(rr, r["r"], "%.2f", 1)
+        if abs(q * rr - v) <= 1 and fq and fr and abs(q * 20 - round(q * 20)) < 1e-6:
+            ways.append((i, dict(r, q=q, r=rr, v=round(v, 2), repaired=1)))
+        for c in others:
+            if c["page"] == r["page"] and c is not r and ok(c["q"] - r["q"], c["v"] - r["v"]):
+                ways.append((i, dict(c, repaired=1)))
+    ways += [(None, dict(c)) for c in others if ok(c["q"], c["v"])]
+    if len({(i, w and (w["q"], half(w["r"]))) for i, w in ways}) != 1:
+        return None
+    i, w = ways[0]
+    return [r for k, r in enumerate(out) if k != i] + ([w] if w else [])
+
+
 def select(rows, cands, sold, value):
     """Split candidates into certain and uncertain rows, then let the printed totals decide the uncertain ones."""
-    for r in rows + cands:
+    every = rows + cands
+    for r in every:
         r["_g"] = int(round(r["q"] * 1000))
     rows.sort(key=lambda r: (-r["full"], -r["score"], -r["votes"]))
     qs = sorted(r["q"] for r in rows) or [100]
@@ -468,6 +494,10 @@ def select(rows, cands, sold, value):
     dv = value - sum(r["v"] for r in out)
     if abs(dq) <= 0.15 and abs(dv) <= 1:  # rupees exact, printed kilos rounded by 100 g
         return out, "closed"
+    have = {(round(r["q"], 3), half(r["r"])) for r in out}
+    fixed = mend(out, [c for c in every if (round(c["q"], 3), half(c["r"])) not in have], dq, dv)
+    if fixed:
+        return fixed, "closed*"
     if dq >= 5:
         rr = half(dv / dq) if any(r["r"] % 1 for r in S) else round(dv / dq)
         if abs(dv - dq * rr) <= 0.5 and abs(dq * 10 - round(dq * 10)) < 0.01:

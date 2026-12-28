@@ -131,6 +131,17 @@ def read_summary(texts, body=()):
             elif 0 < d < 1.0 and abs(a - round(a)) < 0.011:
                 tiers["truncated"].append((s, sc, v, a))
         return tiers
+    if not any(300 <= v / x <= 10000 for x in S for v in V):
+        # the value lost its first digit or its point ("\u0432,11,23,576.30", "7511609205"): kilos x average brings it back
+        for t in texts:
+            for ln in t.split("\n"):
+                if re.search(r"value", ln, re.I):
+                    d = re.sub(r"\D", "", re.split(r"value", ln, flags=re.I)[-1])
+                    for x, a in product(S, [a for a in A if a in cand["avg"]]):
+                        e = "%.2f" % (x * a)
+                        full = e[: len(e) - 1 - len(d)] + d if len(d) >= len(e) - 2 else ""
+                        if len(full) == len(e) - 1 and abs(int(full) / 100 - x * a) <= 0.011 * x:
+                            V.append(int(full) / 100); cand["value"][V[-1]] += 1
     tiers = tiers_for(S)
     if not tiers["exact"] and SF:  # sold line unread: arrivals - withdrawn, still checked by the average
         tf = tiers_for(SF)
@@ -218,6 +229,33 @@ def read_cform(pages):
                 first_page=allp[0], last_page=allp[-1], branch="")
 
 
+def read_total_row(pages):
+    """MAS (Dec 2017 to 2019) sent some reports without the front page: 'Auction No:37 Dated:16-Dec-2017 ... Maximum:1502.00
+    Minimum Price:743.00' heads the Form C and its last page ends in TOTAL kilos [sold] value commission."""
+    allp = sorted(pages)
+    head = "\n".join(t[:900] for t in pages[allp[0]])
+    m = re.search(r"Auction No\W*(\d{1,3})\W+Dated\W*(\d{1,2})\W([A-Za-z]{3})[a-z]*\W(20\d\d)", head)
+    if not m or m.group(3).lower() not in MON:
+        return None
+    tot = Counter()
+    for t in pages[allp[-1]]:
+        for ln in t.split("\n"):
+            if re.match(r"\W*(CUMULATIVE PAGE )?TOTAL\b", ln):
+                ns = nums(ln)
+                for i in range(1, len(ns) - 1):
+                    if ns[i] >= 1e5 and abs(ns[i] * 0.01 - ns[i + 1]) < 400 and 300 <= ns[i] / ns[i - 1] <= 10000:
+                        tot[(round(ns[0], 2), round(ns[i - 1], 2), round(ns[i], 2))] += 1
+    if not tot:
+        return None
+    (ar, so, va), c = tot.most_common(1)[0]
+    if c < 2:
+        return None
+    lim = lambda w: next((float(x) for x in re.findall(w + r"[^\d\n]{0,9}(\d{3,4}\.\d\d)", head)), None)
+    return dict(sold=so, value=va, avg=round(va / so, 2), check="exact", date=f"{m.group(4)}-{MON[m.group(3).lower()]:02d}-{int(m.group(2)):02d}",
+                auction_no=int(m.group(1)), max=lim("Maximum"), min=lim("Minimum(?: Price)?"), arrivals=ar, withdrawn=round(ar - so, 3),
+                first_page=allp[0], last_page=allp[-1], branch="")
+
+
 def read_report(d):
     pages = page_texts(d)
     if not pages:
@@ -249,7 +287,7 @@ def read_report(d):
         for x in res:
             x["pages"] = own[x["branch"]]
     if not res:
-        c = read_cform(pages)
+        c = read_total_row(pages) or read_cform(pages)
         if c:
             res.append(c)
     return res
