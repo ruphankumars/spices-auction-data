@@ -10,7 +10,7 @@ Tables
 import bisect, glob, json, math, os, re, sqlite3, sys
 import unicodedata  # circled or fancy digits (①01) to plain ones, 13 Dec 2026
 from rows import find_triple, find_pairs, num_tokens, variants
-from decode import mine, decode
+from decode import half, mine, decode
 from invoice import parse_invoices, cover
 from summary import read_report
 
@@ -68,6 +68,20 @@ LOTLINE = re.compile(r"^\W*(\d{1,4})\W+(\d{1,3})\W+([\d,]+\.\d{1,3})\W+([\d,]+\.
 SLIPHEAD = re.compile(r"Bags\W+\w*\W*Quantity\W+Rate\W+Purchaser|Purchaser\W{0,3}Grad", re.I)
 
 
+def one_line(txt):
+    """STC prints a lot over three lines, the price and commission under the kilos and value: put them on one."""
+    if not (re.search(r"QTY\W{0,3}SOLD", txt[:1800], re.I) and re.search(r"SOLD\s+PRICE", txt[:1800], re.I)):
+        return txt
+    L, out = txt.split("\n"), []
+    for ln, nx in zip(L, L[1:] + [""]):
+        toks = split_row(ln)[2]
+        m = re.match(r"\W*(?:\d{1,4}\s+)?(\d{3,4}[.,]\d\d\b(?:\s+[\d,]+[.,:]\d\d\b)?)", nx)
+        if len(toks) >= 3 and m:
+            ln = ln[: toks[-1][1]] + "   " + m.group(1) + "   " + ln[toks[-1][1]:]
+        out.append(ln)
+    return "\n".join(out)
+
+
 def page_files(d):
     fs = []
     for dd in d.split(","):  # several OCR passes of the same pages; verified rows are merged
@@ -98,6 +112,7 @@ def extract_report(d, rmin=1000, rmax=8000):
     for f in page_files(d):
         pg = int(re.findall(r"\d+", os.path.basename(f))[0])
         txt = unicodedata.normalize("NFKC", open(f, errors="ignore").read())
+        txt = one_line(txt)
         st = stmt.setdefault(pg, [0, 0]); st[1] += 1
         if re.search(r"(BUYERS?|BIDDERS?)\W{0,3}\s*STATEMENT|TRADERS?\s+NAME", txt[:1500], re.I):
             st[0] += 1
@@ -150,7 +165,7 @@ def extract_report(d, rmin=1000, rmax=8000):
             rec = dict(page=pg, lot=lot_from_prefix(prefix), seller=seller_from_prefix(prefix),
                        buyer=buyer_from_suffix(suffix), q=q, r=r, v=v, repaired=int(not full), line=ln.strip(),
                        votes=1, score=score, full=full, ql=ql, pen=pen)
-            key = (round(q, 3), round(r))
+            key = (round(q, 3), half(r))
             old = rows.get(key)
             if old:
                 old["votes"] += 1; old["score"] = max(old["score"], score); old["full"] = max(old["full"], full)
@@ -176,7 +191,7 @@ def extract_report(d, rmin=1000, rmax=8000):
         if m:
             vq = variants(m.group(3)); vr = variants(m.group(4))
             if vq and vr:
-                aux[(round(vq[0], 1), round(vr[0]))] = dict(lot=int(m.group(1)), code=m.group(5))
+                aux[(round(vq[0], 1), half(vr[0]))] = dict(lot=int(m.group(1)), code=m.group(5))
     for lot, pl in groups.items():
         pages = sorted({pg for pg, _ in pl})
         todo = [pg for pg in pages if (pg, lot) not in done]
@@ -184,30 +199,30 @@ def extract_report(d, rmin=1000, rmax=8000):
             continue
         lns = [ln for _, ln in pl]
         d1 = decode("   ".join(lns), inv, rmin, rmax)
-        if d1 and (round(d1["q"], 3), round(d1["r"])) not in rows:
+        if d1 and (round(d1["q"], 3), half(d1["r"])) not in rows:
             best = max(lns, key=len)
             prefix, suffix, _ = split_row(best)
-            rows[(round(d1["q"], 3), round(d1["r"]))] = dict(
+            rows[(round(d1["q"], 3), half(d1["r"]))] = dict(
                 page=todo[0], lot=lot, seller=seller_from_prefix(prefix), buyer=buyer_from_suffix(suffix), q=d1["q"],
                 r=d1["r"], v=d1["v"], repaired=1, line=best.strip(), votes=1, score=min(d1["score"], 4),
                 full=int(d1["full"]), ql=None, pen=d1["pen"], pooled=1)
     for rec in rows.values():
-        a = aux.get((round(rec["q"], 1), round(rec["r"])))
+        a = aux.get((round(rec["q"], 1), half(rec["r"])))
         if a:
             rec["lot"] = rec["lot"] or a["lot"]
             if not rec["buyer"]:
                 rec["buyer"] = a["code"]
     # a cess of 0.1% of the value reads as "kilos at Rs 1,000": the real lot has the same value
-    vals = sorted(r["v"] for r in rows.values() if round(r["r"]) != 1000)
+    vals = sorted(r["v"] for r in rows.values() if half(r["r"]) != 1000)
     def copied(r):
         i = bisect.bisect_left(vals, r["v"] - 51)
-        return round(r["r"]) == 1000 and not re.search(r"1,?000[.,]?00|1000\b", r["line"]) and i < len(vals) and vals[i] <= r["v"] + 51
+        return half(r["r"]) == 1000 and not re.search(r"1,?000[.,]?00|1000\b", r["line"]) and i < len(vals) and vals[i] <= r["v"] + 51
     out = [r for r in rows.values() if not copied(r)]
     cands = []
     for (q, r), e in sorted(pairs.items(), key=lambda kv: -kv[1]["votes"]):
         if (q, r) in wd:
             continue  # withdrawn lot: it has a bid price but was not sold
-        a = aux.get((round(q, 1), round(r)), {})
+        a = aux.get((round(q, 1), half(r)), {})
         cands.append(dict(page=e["page"], lot=e["lot"], seller="", buyer=a.get("code", ""), q=q, r=r, v=round(q * r, 2),
                           repaired=0, line=e["line"], votes=e["votes"], score=0, full=0, novalue=1, ql=None))
     return out, cands, wd
@@ -229,7 +244,7 @@ def resolve(rows):
     for r in rows:
         clash = None
         for k in keep:
-            same_r = round(k["r"]) == round(r["r"])
+            same_r = half(k["r"]) == half(r["r"])
             if (same_r and _near(k["q"], r["q"], "%.3f", 1)) or \
                (abs(k["q"] - r["q"]) < 0.001 and _near(k["r"], r["r"], "%.2f", 1)) or \
                (same_r and (abs(k["q"] - r["q"] * 10) < 0.05 or abs(k["q"] * 10 - r["q"]) < 0.05)) or \
@@ -276,7 +291,7 @@ def lot_slip(d, lo, hi, rmin, rmax, fixes):
 
 
 def clashes(a, b):
-    same_r = round(a["r"]) == round(b["r"])
+    same_r = half(a["r"]) == half(b["r"])
     return (same_r and _near(a["q"], b["q"], "%.3f", 1)) or \
            (abs(a["q"] - b["q"]) < 0.001 and _near(a["r"], b["r"], "%.2f", 1)) or \
            (same_r and (abs(a["q"] - b["q"] * 10) < 0.05 or abs(a["q"] * 10 - b["q"]) < 0.05)) or \
@@ -335,7 +350,7 @@ def from_slip(slip, rows, wdset, s, invoices):
     the seller names where their page exists."""
     by_qr = {}
     for r in rows:
-        by_qr.setdefault((round(r["q"], 2), round(r["r"])), r)
+        by_qr.setdefault((round(r["q"], 2), half(r["r"])), r)
     assign, todo = cover({k: (q, r) for k, (q, r, _) in slip.items()}, invoices) if invoices else ({}, [1])
     left = sum(slip[k][0] for k in slip if k not in assign)
     if todo or abs(left - (s["arrivals"] - s["sold"])) > 0.05:
@@ -343,7 +358,7 @@ def from_slip(slip, rows, wdset, s, invoices):
     out = []
     for lot, inv_i in sorted(assign.items()):
         q, r, src = slip[lot]
-        rec = by_qr.get((round(q, 2), round(r)))
+        rec = by_qr.get((round(q, 2), half(r)))
         if rec:
             rec = dict(rec, lot=lot, buyer=invoices[inv_i][0] or rec["buyer"])
         else:
@@ -365,7 +380,7 @@ def select(rows, cands, sold, value):
     ghost = set()
     for a in rows:  # decimal-point ghosts (29.90 read as 2990): keep the plainer reading, else the usual lot size
         for b in rows:
-            if a is not b and round(a["r"]) == round(b["r"]) and any(abs(a["q"] - b["q"] * m) < 0.05 for m in (10, 100)):
+            if a is not b and half(a["r"]) == half(b["r"]) and any(abs(a["q"] - b["q"] * m) < 0.05 for m in (10, 100)):
                 ka = (a.get("pen", 0), far(a)); kb = (b.get("pen", 0), far(b))
                 ghost.add(id(a) if ka > kb else id(b))
     # same physical line read two ways: rows sharing 3+ printed numbers are one lot; keep the stronger
@@ -377,7 +392,7 @@ def select(rows, cands, sold, value):
             continue
         ta = ntoks(a)
         for b in srt[i + 1:]:
-            if id(b) not in ghost and len(ta & ntoks(b)) >= 3 and not (abs(a["q"] - b["q"]) < 0.001 and round(a["r"]) == round(b["r"])):
+            if id(b) not in ghost and len(ta & ntoks(b)) >= 3 and not (abs(a["q"] - b["q"]) < 0.001 and half(a["r"]) == half(b["r"])):
                 ghost.add(id(b))
     # one printed row (same page, number and name) decoded two ways: the reading most passes agree on stays
     heads = {}
@@ -394,10 +409,10 @@ def select(rows, cands, sold, value):
         clash = any(clashes(r, k) for k in S)
         # 5+ agreeing numbers on a row cannot be a misreading, so near-identical lots are both real
         (S if r["score"] >= 5 or (strong(r) and not clash) else U).append(r)
-    grid = lambda c: abs(c["q"] * 20 - round(c["q"] * 20)) < 1e-6 and abs(c["r"] - round(c["r"])) < 1e-6
+    grid = lambda c: abs(c["q"] * 20 - round(c["q"] * 20)) < 1e-6 and abs(c["r"] - half(c["r"])) < 1e-6
     pool = [u for u in U if grid(u)] + [
         c for c in cands if c["votes"] >= 2 and c["lot"] is not None and grid(c)
-        and not any(abs(c["q"] - k["q"]) < 0.001 and round(c["r"]) == round(k["r"]) for k in S + U)]
+        and not any(abs(c["q"] - k["q"]) < 0.001 and half(c["r"]) == half(k["r"]) for k in S + U)]
     tq = int(round(sold * 1000)) - sum(r["_g"] for r in S)
     tv = value - sum(r["v"] for r in S)
     # the more uncertain rows offered, the likelier a chance fit: certify only from a short list
@@ -419,7 +434,7 @@ def select(rows, cands, sold, value):
     if abs(dq) <= 0.15 and abs(dv) <= 1:  # rupees exact, printed kilos rounded by 100 g
         return out, "closed"
     if dq >= 5:
-        rr = round(dv / dq)
+        rr = half(dv / dq) if any(r["r"] % 1 for r in S) else round(dv / dq)
         if abs(dv - dq * rr) <= 0.5 and abs(dq * 10 - round(dq * 10)) < 0.01:
             out.append(dict(page=0, lot=None, seller="", buyer="", q=round(dq, 3), r=float(rr), v=round(dv, 2), repaired=1,
                             line="(inferred from the report totals)", votes=0, score=0, full=0, novalue=1, inferred=1))
@@ -552,9 +567,9 @@ def main(ocr_dir, manifest, truth_path, db):
                     l["q"] = round(l["q"] - d0, 3); l["v"] = round(l["q"] * l["r"], 2)
             fx = reads.get(rid, {}) if lo == 1 else {}
             for d0 in fx.get("drop", []):
-                mine = [l for l in mine if not (abs(l["q"] - d0["q"]) < 0.001 and round(l["r"]) == d0["r"])]
+                mine = [l for l in mine if not (abs(l["q"] - d0["q"]) < 0.001 and half(l["r"]) == d0["r"])]
             for a0 in fx.get("add", []):
-                if not any(abs(l["q"] - a0["q"]) < 0.001 and round(l["r"]) == a0["r"] for l in mine):
+                if not any(abs(l["q"] - a0["q"]) < 0.001 and half(l["r"]) == a0["r"] for l in mine):
                     mine.append(dict(page=a0["page"], lot=a0["serial"], seller=a0["seller"], buyer=a0["buyer"], q=a0["q"],
                                      r=float(a0["r"]), v=round(a0["q"] * a0["r"], 2), repaired=1, votes=1, score=9, full=1,
                                      line="(read from the page image by Claude; refund and commission confirm it)"))

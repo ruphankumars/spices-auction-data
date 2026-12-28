@@ -26,6 +26,11 @@ def line_values(line, k=3):
     return out
 
 
+def half(r):
+    """Rates are whole rupees; from Aug 2017 some houses also sell at 50 paise."""
+    return round(r * 2) / 2
+
+
 def _modes(pairs, n_rows, share=0.15, rel=2.5e-4):
     """Dense clusters of ratio values. pairs = [(ratio, scale)] where scale turns a ratio error into rupees.
     Returns [(constant, tolerance_in_rupees)]."""
@@ -64,7 +69,8 @@ def mine(lines):
         if t and not t["derived"]:
             ver.append((t["q"], t["r"], t["v"], [v[0] for _, v in line_values(ln)]))
     n = len(ver)
-    inv = dict(alpha=[], beta=[], combo=[], n=n)
+    halves = sum(1 for _, r, _, _ in ver if abs(r % 1 - 0.5) < 0.001)
+    inv = dict(alpha=[], beta=[], combo=[], n=n, half=halves >= 3 and halves > 0.01 * n)
     if n < 8:
         return inv
     skip = lambda x, q, r, v: x <= 0 or abs(x - q) < 0.01 or abs(x - r) < 0.01 or abs(x - v) < 0.6
@@ -102,15 +108,15 @@ def decode(line, inv, rmin, rmax, qmax=3000):
     rank = {(i, x): k for i, (_, vs) in enumerate(toks) for k, x in enumerate(vs)}
     # amounts and weights carry decimals; short integers are lot numbers, bag counts, litre weights
     amt = [bool(re.search(r"\d[.,]\d", t)) or len(re.sub(r"\D", "", t)) >= 5 for t, _ in toks]
-    amt = [bool(re.search(r"\d[.,]\d", t)) or len(re.sub(r"\D", "", t)) >= 5 for t, _ in toks]
+    near = half if inv.get("half") else (lambda x: float(round(x)))
     R = set()
     for i, x in allv:
         if rmin - 0.5 <= x <= rmax + 0.5 and re.search(r"\d[.,]\d", toks[i][0]):
-            R.add(float(round(x)))  # paise of a rate are always .00, whatever a faint print reads
+            R.add(near(x))  # paise of a rate are .00 (or .50), whatever a faint print reads
         for a, tol in inv["alpha"]:
             rr = x / a
-            if rmin - 0.5 <= rr <= rmax + 0.5 and abs(rr - round(rr)) <= (0.045 if tol < 0.1 else 0.2):
-                R.add(float(round(rr)))
+            if rmin - 0.5 <= rr <= rmax + 0.5 and abs(rr - near(rr)) <= (0.045 if tol < 0.1 else 0.2):
+                R.add(near(rr))
     # a rate can also be recovered from the commission: commission = b * (q + a) * r, and from
     # commission together with value: a * r = commission / b - value
     big = [(i, x) for i, x in allv if amt[i]]
@@ -120,20 +126,20 @@ def decode(line, inv, rmin, rmax, qmax=3000):
         for i, x in big:
             for q in qtok:
                 rr = x / (b * (q + a))
-                if rmin - 0.5 <= rr <= rmax + 0.5 and abs(rr - round(rr)) <= 0.035:
-                    R.add(float(round(rr)))
+                if rmin - 0.5 <= rr <= rmax + 0.5 and abs(rr - near(rr)) <= 0.035:
+                    R.add(near(rr))
             for j, y in big:
                 if j != i and y > 20 * x:
                     rr = (x / b - y) / a
                     if rmin - 3 <= rr <= rmax + 3:
-                        for cand in range(int(round(rr)) - 2, int(round(rr)) + 3):
+                        for cand in [near(rr) + k / 2 for k in range(-4, 5) if inv.get("half") or k % 2 == 0]:
                             if rmin - 0.5 <= cand <= rmax + 0.5 and abs(y / cand * 20 - round(y / cand * 20)) < 0.002:
                                 R.add(float(cand))
     for i, x in big:  # value / quantity is a whole number of rupees
         for q in qtok:
             rr = x / q
-            if rmin - 0.5 <= rr <= rmax + 0.5 and abs(rr - round(rr)) <= 0.002:
-                R.add(float(round(rr)))
+            if rmin - 0.5 <= rr <= rmax + 0.5 and abs(rr - near(rr)) <= 0.002:
+                R.add(near(rr))
     best = None
     for r in R:
         if r <= 0:
@@ -150,7 +156,10 @@ def decode(line, inv, rmin, rmax, qmax=3000):
         for q in Q:
             pred = predictions(q, r, inv)
             hits, pen, weak_r = {}, {}, set()
+            taken = set()
             for i, x in allv:
+                if i in taken:
+                    continue  # one printed number is one figure: "129,700" is not both kilos and rupees
                 for k, (pv, tol) in pred.items():
                     if abs(x - pv) <= tol:
                         dg = re.sub(r"\D", "", toks[i][0])
@@ -161,7 +170,7 @@ def decode(line, inv, rmin, rmax, qmax=3000):
                             weak_r.add(i); hits.setdefault(k, set()).add(i)
                         else:
                             continue
-                        pen[i] = min(pen.get(i, 9), rank[(i, x)]); break
+                        taken.add(i); pen[i] = min(pen.get(i, 9), rank[(i, x)]); break
             # near misses: a printed number one digit away from what (q, r) predicts is weak evidence (half weight)
             used = set().union(*hits.values()) if hits else set()
             soft = {}
